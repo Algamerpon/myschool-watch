@@ -1,0 +1,183 @@
+    /**
+     * Разбирает текст экрана СВЕРХУ ВНИЗ.
+     *
+     * Урок начинается с метки «N урок» (или «Урок N»). Всё, что идёт после метки
+     * до следующей метки, относится к этому уроку: время, кабинет, учитель,
+     * домашнее задание. Встретилась следующая метка — предыдущий урок закрыт,
+     * и в списке начинается новая строка.
+     *
+     * Если на экране нет ни одной метки «N урок», включается режим «N. предмет»:
+     * номер с точкой, а название — остаток строки или следующая строка.
+     */
+    fun parseScreen(raw: String, date: String): SchoolDay {
+        // Дерево доступности часто содержит один и тот же текст несколько раз:
+        // подряд идущие дубликаты и целые повторённые блоки убираем сразу.
+        val lines = raw
+            .split('\n', '\r')
+            .map { it.replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .dedupeAdjacent()
+            .dropWholeBlockDuplicates()
+
+        val hasMarkers = lines.any { findMarker(it) != null }
+        val lessons = mutableListOf<Lesson>()
+        var current = LessonBuilder()
+        var numberFromMarker = false
+
+        fun flush() {
+            val built = current.build()
+            if (built != null) lessons.add(built)
+            current = LessonBuilder()
+            numberFromMarker = false
+        }
+
+        for (line in lines) {
+            // 1. Метка урока: цифра + «урок». Она закрывает предыдущий урок
+            //    и открывает новую строку в списке.
+            val marker = findMarker(line)
+            if (marker != null) {
+                flush()
+                current.number = marker
+                numberFromMarker = true
+                val after = afterMarkerText(line)
+                if (looksLikeSubject(after)) current.notes += after
+                applyDetails(line, current)
+                continue
+            }
+
+            // 2. Ни одной метки на экране — допускаем вёрстку «1. Алгебра».
+            if (!hasMarkers) {
+                val numbered = numberedSubject.matchEntire(line)
+                if (numbered != null) {
+                    val n = numbered.groupValues[1].toIntOrNull() ?: 0
+                    val rest = numbered.groupValues[2].trim()
+                    if (n in 1..20 && looksLikeSubject(rest)) {
+                        flush()
+                        current.number = n
+                        current.notes += rest
+                        continue
+                    }
+                }
+            }
+
+            // 3. Перемена — не урок и не название предмета.
+            if (breakMarker.containsMatchIn(line)) {
+                if (current.isActive()) current.breakAfter = true
+                continue
+            }
+
+            // 4. Строка внутри текущего урока (после метки).
+            applyContent(line, current, numberFromMarker)
+        }
+        flush()
+
+        return SchoolDay(date = date, lessons = settleDates(lessons), updatedAt = System.currentTimeMillis())
+    }
+
+    /** Одна строка внутри урока: время, кабинет, учитель, домашка или название. */
+    private fun applyContent(line: String, m: LessonBuilder, numbered: Boolean) {
+        if (!m.isActive()) return
+
+        val hw = hwAnywhere.find(line)
+        val hwText = hw?.groupValues?.get(1)?.trim().orEmpty()
+        if (hw != null && hwText.length >= 2) {
+            val before = line.removeRange(hw.range).trim()
+            if (before.isNotBlank() && looksLikeSubject(before) && m.subject.isBlank()) {
+                m.notes += cleanSubject(before)
+            }
+            m.homework = joinText(m.homework, hwText)
+            return
+        }
+        if (hwLabelOnly.matches(line)) {
+            m.hwLabelSeen = true
+            return
+        }
+        if (m.hwLabelSeen || hwTextStart.containsMatchIn(line)) {
+            m.homework = joinText(m.homework, line)
+            m.hwLabelSeen = false
+            return
+        }
+        if (applyDetails(line, m)) return
+        // В режиме «номер + предмет» первая осмысленная строка — это название урока.
+        if (looksLikeSubject(line)) {
+            if (numbered && m.subject.isBlank()) m.notes += line
+            else if (!numbered) m.notes += line
+        }
+    }
+
+    /** Время, кабинет, учитель. Возвращает true, если строка целиком про это. */
+    private fun applyDetails(line: String, m: LessonBuilder): Boolean {
+        val time = timeRange.find(line)
+        if (time != null) {
+            if (m.start.isBlank()) {
+                m.start = clock(time.groupValues[1], time.groupValues[2])
+                m.end = clock(time.groupValues[3], time.groupValues[4])
+            }
+            // Если кроме времени остался осмысленный текст — это название предмета.
+            val rest = line.removeRange(time.range)
+                .replace(roomRx.find(line)?.value.orEmpty(), " ")
+                .replace(teacherRx.find(line)?.value.orEmpty(), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim(' ', '-', '–', '—', ':', ',', '.')
+            if (rest.isNotBlank() && looksLikeSubject(rest) && m.subject.isBlank()) {
+                m.notes += cleanSubject(rest)
+            }
+            return true
+        }
+        if (m.room.isBlank()) {
+            roomRx.find(line)?.let { m.room = it.groupValues[1].trim() }
+        }
+        if (m.teacher.isBlank()) {
+            teacherRx.find(line)?.let { m.teacher = it.groupValues[1].trim() }
+        }
+        // Строка «каб. 12» или «Учитель: Петрова» — служебная, название не несёт.
+        return (m.room.isNotBlank() && roomRx.containsMatchIn(line)) ||
+            (m.teacher.isNotBlank() && teacherRx.containsMatchIn(line))
+    }
+
+    /** Ищет метку «N урок» / «Урок N» и возвращает номер. */
+    private fun findMarker(line: String): Int? {
+        lessonMarker.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        lessonMarkerReversed.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        return null
+    }
+
+    /** Текст после слова «урок» в строке с меткой: «1 урок — Алгебра» -> «Алгебра». */
+    private fun afterMarkerText(line: String): String {
+        val marker = lessonMarker.find(line) ?: return ""
+        return line.substring(marker.range.last + 1)
+            .replace(Regex("""^\s*[-–—:.,№]*\s*"""), "")
+            .trim()
+    }
+
+    /** Накопитель строки одного урока: метка закрывает его в Lesson. */
+    private class LessonBuilder {
+        var number: Int = 0
+        var start: String = ""
+        var end: String = ""
+        var room: String = ""
+        var teacher: String = ""
+        var homework: String = ""
+        var hwLabelSeen: Boolean = false
+        var breakAfter: Boolean = false
+        val notes: MutableList<String> = mutableListOf()
+
+        val subject: String
+            get() = notes.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        fun isActive(): Boolean = number > 0 || notes.isNotEmpty() || start.isNotBlank()
+
+        fun build(): Lesson? {
+            if (number == 0 && notes.isEmpty() && start.isBlank()) return null
+            return Lesson(
+                index = number,
+                start = start,
+                end = end,
+                subject = subject,
+                room = room,
+                teacher = teacher,
+                homework = homework,
+                source = "screen"
+            )
+        }
+    }

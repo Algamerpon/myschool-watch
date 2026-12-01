@@ -1,0 +1,68 @@
+package ru.mojashkola.watch.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import ru.mojashkola.watch.shared.model.SchoolData
+import ru.mojashkola.watch.shared.model.SchoolJson
+import ru.mojashkola.watch.sync.WatchSync
+
+/**
+ * Единственное хранилище данных на телефоне.
+ * Любая запись автоматически уезжает на часы — отдельной кнопки «синхронизировать» не требуется.
+ */
+object SchoolStore {
+
+    private const val PREFS = "school_store_v1"
+    private const val KEY_DATA = "data"
+    private const val KEY_LAST_SYNC = "last_sync"
+
+    private val _data = MutableStateFlow(SchoolData())
+    val data: StateFlow<SchoolData> = _data.asStateFlow()
+
+    private val _lastSyncAt = MutableStateFlow(0L)
+    val lastSyncAt: StateFlow<Long> = _lastSyncAt.asStateFlow()
+
+    @Volatile
+    private var initialised = false
+
+    fun init(context: Context) {
+        if (initialised) return
+        synchronized(this) {
+            if (initialised) return
+            val prefs = prefs(context)
+            _data.value = SchoolJson.decode(prefs.getString(KEY_DATA, null)) ?: SchoolData()
+            _lastSyncAt.value = prefs.getLong(KEY_LAST_SYNC, 0L)
+            initialised = true
+        }
+    }
+
+    fun snapshot(context: Context): SchoolData {
+        init(context)
+        return _data.value
+    }
+
+    fun save(context: Context, data: SchoolData) {
+        val app = context.applicationContext
+        val now = System.currentTimeMillis()
+        prefs(app).edit()
+            .putString(KEY_DATA, SchoolJson.encode(data))
+            .putLong(KEY_LAST_SYNC, now)
+            .apply()
+        _data.value = data
+        _lastSyncAt.value = now
+        WatchSync.push(app, data)
+    }
+
+    fun clear(context: Context) {
+        val app = context.applicationContext
+        prefs(app).edit().clear().apply()
+        _data.value = SchoolData()
+        _lastSyncAt.value = 0L
+        WatchSync.push(app, SchoolData())
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}

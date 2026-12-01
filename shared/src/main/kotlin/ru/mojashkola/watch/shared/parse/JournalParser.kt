@@ -1,0 +1,1333 @@
+package ru.mojashkola.watch.shared.parse
+
+import ru.mojashkola.watch.shared.model.Lesson
+import ru.mojashkola.watch.shared.model.SchoolDay
+import ru.mojashkola.watch.shared.model.SchoolData
+
+/**
+ * Разбор текста экрана «Моей школы».
+ *
+ * ГЛАВНОЕ ПРАВИЛО (задано явно): урок начинается с цифры, после которой написано
+ * слово «урок» — «1 урок», «2 урок», «3-й урок», «Урок 4». Всё, что не подходит
+ * под это правило (время 08:30, кабинет 12, оценки), уроком НЕ считается.
+ *
+ * Разбор идёт по экрану СВЕРХУ ВНИЗ. Как только встретилась отметка следующего
+ * урока, предыдущий закрывается, и все последующие строки относятся к новому
+ * уроку — ровно то, что видит пользователь.
+ *
+ * Режим «без метки»: если на экране нет ни одной строки вида «N урок», то
+ * подходит вёрстка «N. предмет» — номер с точкой и следующим названием.
+ * Это предусмотрено на случай региональных журналов со своим оформлением.
+ *
+ * ВАЖНО про регулярные выражения: везде `(?iu)`, а не `(?i)`.
+ * В Java `(?i)` включает CASE_INSENSITIVE только для ASCII, поэтому «Урок»
+ * не совпало бы с «урок». Буква `u` добавляет UNICODE_CASE.
+ */
+object JournalParser {
+
+    private val timeRange = Regex("""(\d{1,2})[:.](\d{2})\s*[–\-—−]\s*(\d{1,2})[:.](\d{2})""")
+    private val roomRx = Regex("""(?iu)(?:каб\.?|кабинет|ауд\.?|класс)\s*([0-9]{1,3}\s?[а-яёa-z]?)""")
+    private val teacherRx = Regex("""(?iu)(?:учитель|преподаватель)\s*[:\-–—]?\s*(.+)""")
+    private val noise = Regex("""[\s,;|•·»«"']+""")
+    private val hwSubjectRx = Regex("""(?iu)\bпо\s+([\p{L}\p{N}\s\-–]{2,40}?)(?=\s*[:—–\-]|$)""")
+
+    /**
+     * ОСНОВНАЯ МЕТКА УРОКА: цифра, сразу за ней — слово «урок».
+     *
+     * В «Моей школе» оно приходит СЛИПШИМСЯ с названием: «6 урокЛитература».
+     * Поэтому `\b` после «урок» ставить нельзя — между «к» и «Л» нет границы
+     * слова, и метка не находилась бы.
+     */
+    private val lessonMarker =
+        Regex("""(?iu)(?:^|[^\p{L}\d])\s*(\d{1,2})\s*[-–—]?\s*(?:й|ый|ий|ой)?\s*урок""")
+
+    /**
+     * «19 уроков», «8 уроков в неделю» — это счётчик, а не метка урока.
+     * Встречается в заголовках и подписях, и без этой отсечки создавал бы
+     * ложную границу урока.
+     */
+    private val lessonCounter = Regex("""(?iu)^\s*(?:всего\s+)?(\d{1,2})\s+уроков""")
+
+    /**
+     * Метка с точкой: «6. Государственный (башкирский) язык…».
+     * Принимается на экране с метками «N урок» только если рядом нет ни времени,
+     * ни кабинета — то есть это заголовок урока, а не «9. Выставлена 11 ноя».
+     */
+    private val numberedDotMarker = Regex("""(?iu)^\s*(\d{1,2})\s*[.)]\s+(.+)$""")
+
+    /**
+     * Начало постороннего раздела после уроков: «Выставлена 11 ноя»,
+     * «РЕЗУЛЬТАТЫ КЛАССА». Блоков, которые начинают урок, здесь быть не должно,
+     * иначе они оборвут весь список («Комментарии», «Замечания» — обычные уроки).
+     *
+     * «Оценки за неделю» в стоп-лист не входит: в шапке экрана это обычный текст,
+     * а не граница раздела — поэтому проверяется только headerNoise от начала строки.
+     */
+    private val sectionStop = Regex(
+        """(?iu)^\s*(?:[•·\-–—]\s*)?(выставлен\w*|результат\w*|итоги|итог\s+класса|""" +
+            """рейтинг|посещаемость|средний\s+балл|средняя\s+оценка|итоговые|показатели|""" +
+            """школа|мой\s+дневник|лента\s+событий|профиль|настройки)"""
+    )
+
+    /**
+     * Компактный формат дневника, когда весь урок в одной строке:
+     * «2 урок, 08:50 – 09:30, каб. 207, Труд (технология), 5, вес оценки, Домашнее задание, …»
+     */
+    private val compactLesson = Regex(
+        """(?iu)^\s*(\d{1,2})\s*урок\s*,\s*(\d{1,2}[:.]\d{2})\s*[–\-—]\s*(\d{1,2}[:.]\d{2})\s*,\s*""" +
+            """(?:каб\.?\s*([^,]+)\s*,\s*)?(.+)$"""
+    )
+
+    /** Оценка внутри компактной строки: «5, вес оценки» или «5 (2), вес оценки». */
+    private val compactGrade = Regex(
+        """(?iu)(?:^|,)\s*([2-5])(?:\s*[(\[]\s*([1-3])\s*[)\]])?\s*,\s*вес\s+оценки"""
+    )
+
+    /** Домашка внутри компактной строки. */
+    private val compactHomework = Regex("""(?iu)домашнее\s+задание\s*,\s*(.+)$""")
+    private val bareIndexLine = Regex("""(?iu)^\s*[(\[]?\s*([1-3])\s*[)\]]?\s*$""")
+
+    /**
+     * Инициалы из профиля: в дереве доступности аватар отдаёт отдельным узлом
+     * «ИИ» (Иван Иванов). Без отсечки этот узел становился последним уроком,
+     * а цифры оценок приклеивались к нему.
+     */
+    private val initialsLine = Regex("""^(?:[А-ЯЁ]\.?\s*){2,3}$""")
+
+    /** Короткие настоящие названия предметов, которые нельзя путать с инициалами. */
+    private val shortSubjectAllow = setOf("обж", "изо", "фк", "мхк", "бжд", "орксэ")
+
+    /**
+     * Строки шапки и профиля: «аватар, Иван Иванов, Ученик», «Профиль»,
+     * «Поделиться расписанием», «Урок уже начался!». Из-за них профиль
+     * превращался в последний урок.
+     */
+    private val junkLine = Regex(
+        """(?iu)^\s*(?:аватар\b|инициал\w*|ученик\b|профиль\b|поделиться\s+расписанием|""" +
+            """урок\s+уже\s+начался|сегодня\b|вес\s+оценки|внеурочная\s+деятельность\b|""" +
+            """расписание\b|оценки\b|задания\b)"""
+    )
+
+    /**
+     * Оценка отдельной строкой: «5», «4», «4/5», «зачёт».
+     * Оценка может иметь индекс — «5 (2)», «4 (1)»; индекс сохраняется рядом.
+     */
+    private val gradeLine = Regex(
+        """(?iu)^\s*(?:оценка\s*[:\-–—]?\s*)?([2-5](?:\s*[,/]\s*[2-5])*|зач[её]т|не\s*зач[её]т|""" +
+            """н/а|осв\.?)\s*(?:[(\[]\s*([1-3])\s*[)\]])?\s*$"""
+    )
+
+    /**
+     * Оценка в конце строки: «Классный час 8А — 4», «15:00–15:45 · каб. 308 — 5».
+     * `[2-9]` — четвёрки и двойки тоже оценки; `(?!\s*[–—]\s*\d{1,2}\s*:)` не даёт
+     * принять хвост времени «… 12:10» за оценку. Вторая группа — индекс оценки.
+     */
+    private val trailingGrade = Regex(
+        """(?iu)(?<!\d)[\s\-–—:·|]+(?:каб\.?\s*[0-9]{1,3}\s?[а-яёa-z]?\s*[-–—:·|]*\s*)?(?:оценка\s*[:\-–—]?\s*)?(?<!\d)([2-5](?:\s*[,/]\s*[2-5])?|зач[её]т|н/а)(?:\s*[(\[]\s*([1-3])\s*[)\]])?(?!\s*[–—]\s*\d{1,2}\s*:)\s*\.?\s*$"""
+    )
+
+    /** Заголовки, которые не являются названием урока. */
+    private val headerNoise = Regex(
+        """(?iu)^(результат\w*|выставлен\w*|оценки\s+за|итоги|рейтинг|посещаем)"""
+    )
+    /** Обратный порядок: «Урок 4», «Урок № 4». */
+    private val lessonMarkerReversed = Regex("""(?iu)\bурок(?:а|у|ом|е|и|ов)?\s*(?:№\s*)?(\d{1,2})\b""")
+
+    /** Режим «без метки»: «1. Алгебра» — номер с точкой, за которым идёт название. */
+    private val numberedSubject = Regex("""(?iu)^\s*(\d{1,2})\s*[.)]\s*(.+)$""")
+
+    /** Отметка перемены: «перемена», «большая перемена», «перерыв». */
+    private val breakMarker = Regex("""(?iu)^(?:[\s\-–—•·]*)(перемена|перерыв|большая\s+перемена|обед|обеденный\s+перерыв)\b""")
+
+    /** Ярлык без текста: «Домашнее задание» отдельным узлом перед самим заданием. */
+    private val hwLabelOnly = Regex("""(?iu)^(домашнее\s+задание|домашняя\s+работа|задание\s+на\s+дом|домашка|дз)\s*[:\-–—]?\s*$""")
+
+    /** Домашка ищется и в начале строки, и после другого текста («Предмет — ДЗ: …»). */
+    private val hwAnywhere = Regex("""(?iu)(?:домашнее\s+задание|домашняя\s+работа|домашка|(?:^|[\s|:;(])дз)\s*[:\-–—]?\s*(.+)$""")
+
+    /** Строки, с которых начинается домашнее задание без ярлыка («Упр. 210», «№ 345»). */
+    private val hwTextStart = Regex("""(?iu)^(№|№\s*\d|упр\.?|упражнение|стр\.?|страница|пар\.?|параграф|задача|задачи|п\.\s*\d)""")
+
+    /** Строки-подсказки, в которых не бывает названия предмета. */
+    private val schoolNoise = Regex("""(?iu)(домашн|задани|оцен[кч]|балл|отметк|кабинет|каб\.|учител|срок)""")
+
+    private val ignoredLines = setOf(
+        "расписание", "дневник", "назад", "сегодня", "завтра", "неделя",
+        "понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье",
+        "оценки", "домашнее задание", "задания", "уроки", "меню", "профиль", "настройки",
+        "моя школа", "главная", "уведомления", "сообщения", "перемена", "перерыв"
+    )
+
+    private val dayLabel = Regex("""(?iu)\b(понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресенье|сегодня|завтра)\b""")
+    private val monthLabel = Regex("""(?iu)\b(январ[яья]?|феврал[яья]?|март[а]?|апрел[яья]?|ма[яй]|июн[яья]?|июл[яья]?|август[а]?|сентябр[яья]?|октябр[яья]?|ноябр[яья]?|декабр[яья]?)\b""")
+    private val dateNumber = Regex("""\d{1,2}[.\s]""")
+
+    data class HomeworkNotice(val subject: String, val text: String)
+
+    /**
+     * Разбирает текст экрана СВЕРХУ ВНИЗ.
+     *
+     * Урок начинается с метки «N урок» (или «Урок N»). Всё, что идёт после метки
+     * до следующей метки, относится к этому уроку: время, кабинет, учитель,
+     * домашнее задание. Встретилась следующая метка — предыдущий урок закрыт,
+     * и в списке начинается новая строка.
+     *
+     * Если на экране нет ни одной метки «N урок», включается режим «N. предмет»:
+     * номер с точкой, а название — остаток строки или следующая строка.
+     */
+    fun parseScreen(raw: String, date: String): SchoolDay {
+        // Дерево доступности часто содержит один и тот же текст несколько раз:
+        // подряд идущие дубликаты и целые повторённые блоки убираем сразу.
+        val rawLines = raw
+            .split('\n', '\r')
+            .map { it.replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .dedupeAdjacent()
+            .dropWholeBlockDuplicates()
+            // После уроков идут профиль и блоки оценок. Если их не отрезать,
+            // «АГ» из профиля становится уроком, а чужие индексы разъезжаются.
+            .cutAtSectionBoundary()
+
+        // Блок «5 / 2 / вес оценки» внизу экрана — это не оценки уроков, а
+        // метаданные. Убираем его из текста для разбора уроков, но сохраняем
+        // rawLines: по ним applyGradeWeights раздаст индексы оценкам.
+        val lines = rawLines.withoutGradeWeights().withoutDigitScale()
+
+        val hasMarkers = lines.any { findMarker(it) != null }
+
+        // Основной формат дневника: весь урок одной строкой. Он полнее остальных
+        // представлений, поэтому если он есть — берём уроки только из него.
+        val compact = parseCompactLessons(lines)
+        if (compact.isNotEmpty()) {
+            val blocks = splitIntoBlocks(lines, hasMarkers)
+            val withGrades = fillGradesFromBlocks(compact, blocks)
+            val withWeights = applyGradeWeights(withGrades, rawLines)
+            return SchoolDay(
+                date = date,
+                lessons = settleDates(withWeights).dropJunkLessons(),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        val blocks = splitIntoBlocks(lines, hasMarkers)
+
+        // Блоки разбираем по порядку: оценки из блока, у которого не нашлось
+        // собственного урока, отдаём предыдущему — в дневнике они часто идут
+        // отдельной ячейкой под уже показанным уроком.
+        val lessons = mutableListOf<Lesson>()
+        for (block in blocks) {
+            val parsed = parseBlock(block)
+            if (parsed != null) {
+                lessons.add(parsed)
+            } else if (isUiOnlyBlock(block)) {
+                // Профиль/инициалы и их цифры — не оценки последнего урока.
+                continue
+            } else {
+                val orphan = orphanGrades(block)
+                if (orphan.isNotEmpty() && lessons.isNotEmpty()) {
+                    val last = lessons.removeAt(lessons.lastIndex)
+                    lessons.add(last.copy(grade = mergeGradeText(last.grade, orphan)))
+                }
+            }
+        }
+
+        val result = if (hasMarkers) lessons else lessons.ifEmpty { listOfNotNull(parseBlock(lines)) }
+        val withWeights = applyGradeWeights(result, rawLines)
+        return SchoolDay(
+            date = date,
+            lessons = settleDates(withWeights).dropJunkLessons(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    /**
+     * Обрезает текст на первом постороннем разделе ПОСЛЕ начала уроков.
+     *
+     * Профиль, «РЕЗУЛЬТАТЫ КЛАССА», «Выставлена …» и нижняя навигация идут
+     * после дневника. Раньше их цифры попадали в общий блок весов и раздавались
+     * реальным оценкам, из-за чего индексы путались.
+     */
+    private fun List<String>.cutAtSectionBoundary(): List<String> {
+        var seenLesson = false
+        for (i in indices) {
+            val line = this[i]
+            if (!seenLesson && (
+                    findMarker(line) != null ||
+                        timeRange.containsMatchIn(line) ||
+                        findDotMarker(line) != null
+                    )
+            ) {
+                seenLesson = true
+            }
+            if (seenLesson && isSectionHeader(line)) return subList(0, i)
+        }
+        return this
+    }
+
+    /** Инициалы из профиля («АГ», «А. Г.»), а не название урока. */
+    private fun isInitialsToken(line: String): Boolean {
+        val t = line.trim()
+        if (!initialsLine.matches(t)) return false
+        return t.filter { it.isLetter() }.lowercase() !in shortSubjectAllow
+    }
+
+    /**
+     * Блок состоит только из профиля/инициалов/служебных подписей.
+     * Его оценки нельзя приклеивать к предыдущему уроку.
+     */
+    private fun isUiOnlyBlock(block: List<String>): Boolean {
+        if (block.isEmpty()) return true
+        if (block.firstOrNull()?.let { isInitialsToken(it) } == true) return true
+        return block.any { line ->
+            line.contains("Профиль", ignoreCase = true) ||
+                line.contains("аватар", ignoreCase = true) ||
+                line.contains("инициалы", ignoreCase = true) ||
+                line.contains("Поделиться расписанием", ignoreCase = true) ||
+                line.contains("Урок уже начался", ignoreCase = true)
+        }
+    }
+
+    /** Убирает из результата уроки-инициалы профиля. */
+    private fun List<Lesson>.dropJunkLessons(): List<Lesson> = filterNot { lesson ->
+        lesson.start.isBlank() &&
+            lesson.room.isBlank() &&
+            lesson.homework.isBlank() &&
+            isInitialsToken(lesson.subject)
+    }
+
+    /**
+     * Разбор компактных строк «N урок, время, каб., предмет, [оценка, вес оценки], [ДЗ, …]».
+     *
+     * Возвращает пустой список, если такого формата на экране нет.
+     */
+    private fun parseCompactLessons(lines: List<String>): List<Lesson> {
+        val lessons = mutableListOf<Lesson>()
+        for (line in lines) {
+            val m = compactLesson.matchEntire(line) ?: continue
+            val number = m.groupValues[1].toIntOrNull() ?: continue
+            val start = clock(m.groupValues[2].substringBefore(':').substringBefore('.'),
+                m.groupValues[2].substringAfter(':').substringAfter('.'))
+            val end = clock(m.groupValues[3].substringBefore(':').substringBefore('.'),
+                m.groupValues[3].substringAfter(':').substringAfter('.'))
+            val room = m.groupValues[4].trim()
+            val tail = m.groupValues[5].trim()
+
+            // Домашка: всё после «Домашнее задание,».
+            val hwMatch = compactHomework.find(tail)
+            val homework = hwMatch?.groupValues?.get(1)?.trim().orEmpty()
+            val head = if (hwMatch != null) tail.substring(0, hwMatch.range.first) else tail
+
+            // Оценка: «5, вес оценки» или «5 (2), вес оценки».
+            val gradeMatch = compactGrade.find(head)
+            val gradeValue = gradeMatch?.groupValues?.get(1)?.trim().orEmpty()
+            val gradeIndex = gradeMatch?.groupValues?.getOrNull(2).orEmpty().trim()
+            val grade = when {
+                gradeValue.isBlank() -> ""
+                gradeIndex.isBlank() -> gradeValue
+                else -> "$gradeValue ($gradeIndex)"
+            }
+            val subjectPart = if (gradeMatch != null) head.replace(gradeMatch.value, " ") else head
+
+            val subject = subjectPart
+                .split(',')
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() && it.lowercase() != "вес оценки" }
+                .orEmpty()
+
+            if (number !in 1..20 || subject.isBlank()) continue
+            lessons.add(
+                Lesson(
+                    index = number,
+                    start = start,
+                    end = end,
+                    subject = cleanSubject(subject),
+                    room = room,
+                    homework = homework,
+                    grade = grade,
+                    source = "screen"
+                )
+            )
+        }
+        return lessons
+    }
+
+    /**
+     * Убирает из текста тройки «оценка / индекс / вес оценки».
+     *
+     * Это метаданные оценок, а не отдельные оценки урока. Если оставить их
+     * в тексте, блок-разбор приклеит весь низ экрана к последнему уроку.
+     */
+    private fun List<String>.withoutGradeWeights(): List<String> {
+        if (size < 3) return this
+        // Тройки внутри карточки урока (до следующей метки) — это оценка
+        // этого урока, её трогать нельзя. А вот блок после ПОСЛЕДНЕГО урока —
+        // общий список весов, его в текст уроков не пускаем.
+        val lastLesson = indexOfLast { findMarker(it) != null || findDotMarker(it) != null }
+        if (lastLesson < 0) return this
+
+        val drop = BooleanArray(size)
+        var i = lastLesson + 1
+        while (i <= size - 3) {
+            if (drop[i]) {
+                i++
+                continue
+            }
+            val value = gradeLine.matchEntire(this[i])?.groupValues?.get(1)?.trim()
+            val index = bareIndexLine.matchEntire(this[i + 1])?.groupValues?.get(1)
+            val marker = this[i + 2].contains("вес оценки", ignoreCase = true)
+            if (value != null && index != null && marker) {
+                drop[i] = true
+                drop[i + 1] = true
+                drop[i + 2] = true
+                i += 3
+            } else {
+                i++
+            }
+        }
+        return filterIndexed { index, _ -> !drop[index] }
+    }
+
+    /**
+     * Шкала/навигация из цифр «1 2 3 … 9» — не индексы оценок.
+     *
+     * Если такую последовательность оставить, первая же цифра «1» приклеится
+     * к последней оценке урока, и вместо настоящего веса «2» появится «1».
+     */
+    private fun List<String>.withoutDigitScale(): List<String> {
+        val drop = BooleanArray(size)
+        var i = 0
+        while (i < size) {
+            var j = i
+            var expected = 1
+            while (j < size && this[j].trim() == expected.toString()) {
+                j++
+                expected++
+            }
+            if (j - i >= 4) {
+                for (k in i until j) drop[k] = true
+                i = j
+            } else {
+                i++
+            }
+        }
+        return filterIndexed { index, _ -> !drop[index] }
+    }
+
+    /**
+     * Компактная строка иногда не содержит оценку — она приходит отдельным
+     * узлом ниже. Добираем такие оценки из блоков, чтобы веса не сдвигались.
+     */
+    private fun fillGradesFromBlocks(compact: List<Lesson>, blocks: List<List<String>>): List<Lesson> {
+        val fromBlocks = blocks
+            .filterNot { isUiOnlyBlock(it) }
+            .mapNotNull { parseBlock(it) }
+            .filter { it.grade.isNotBlank() }
+        if (fromBlocks.isEmpty()) return compact
+
+        return compact.map { lesson ->
+            val source = fromBlocks.firstOrNull { sameGradeSlot(lesson, it) } ?: return@map lesson
+            when {
+                lesson.grade.isBlank() -> lesson.copy(grade = source.grade)
+                // В карточке индекс часто лежит рядом с оценкой, а в компактной
+                // строке его нет. Индекс из карточки точнее общего блока весов.
+                !hasGradeIndex(lesson.grade) && hasGradeIndex(source.grade) &&
+                    sameGradeValues(lesson.grade, source.grade) -> lesson.copy(grade = source.grade)
+                else -> lesson
+            }
+        }
+    }
+
+    /** Один и тот же урок в компактной строке и в блоке-карточке. */
+    private fun sameGradeSlot(a: Lesson, b: Lesson): Boolean {
+        // Время — самый надёжный признак: номера могут повторяться.
+        if (a.start.isNotBlank() && b.start.isNotBlank()) return a.start == b.start
+        if (a.index != b.index) return false
+        if (a.subject.isNotBlank() && b.subject.isNotBlank()) return looksSame(a.subject, b.subject)
+        return true
+    }
+
+    private fun gradeValues(grade: String): List<String> =
+        grade.split(',').map { it.substringBefore('(').trim() }.filter { it.isNotEmpty() }
+
+    private fun hasGradeIndex(grade: String): Boolean =
+        Regex("""\(\s*[1-3]\s*\)""").containsMatchIn(grade)
+
+    private fun sameGradeValues(a: String, b: String): Boolean {
+        val x = gradeValues(a)
+        val y = gradeValues(b)
+        return x.isNotEmpty() && x == y
+    }
+
+    /**
+     * В конце экрана журнал отдаёт оценки с их «весом» отдельным блоком:
+     * «5», «1», «вес оценки», «5», «2», «вес оценки».
+     *
+     * Веса раздаются ПО ПОРЯДКУ всем оценкам экрана: при двух одинаковых
+     * «5» первая получает первый вес, вторая — второй. Лишние веса не
+     * превращаются в дополнительные оценки и игнорируются.
+     */
+    private fun applyGradeWeights(lessons: List<Lesson>, lines: List<String>): List<Lesson> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        for (i in lines.indices) {
+            val value = gradeLine.matchEntire(lines[i])?.groupValues?.get(1)?.trim() ?: continue
+            val index = lines.getOrNull(i + 1)?.let { bareIndexLine.matchEntire(it)?.groupValues?.get(1) }
+            val marker = lines.getOrNull(i + 2)?.contains("вес оценки", ignoreCase = true) == true
+            if (index != null && marker) pairs.add(value to index)
+        }
+        if (pairs.isEmpty()) return lessons
+
+        // Каждая оценка экрана по порядку: (позиция урока, значение, позиция
+        // оценки внутри урока, уже известный индекс). Позиция урока, а не его
+        // номер: номера могут повторяться при склейке из разных узлов.
+        data class Spot(
+            val lessonPos: Int,
+            val value: String,
+            val gradePos: Int,
+            val existingIndex: String?
+        )
+        val spots = mutableListOf<Spot>()
+        lessons.forEachIndexed { lessonPos, lesson ->
+            lesson.grade.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                .forEachIndexed { pos, part ->
+                    val raw = part.substringBefore('(').trim()
+                    val index = Regex("""\(\s*([1-3])\s*\)""")
+                        .find(part)?.groupValues?.getOrNull(1)
+                    if (raw.isNotEmpty()) spots.add(Spot(lessonPos, raw, pos, index))
+                }
+        }
+        if (spots.isEmpty()) return lessons
+
+        // Очередь весов сохраняет порядок экрана. Уже проставленный индекс
+        // забирает СВОЙ вес (5 (2) -> 5/2), а не первый попавшийся: иначе
+        // соседняя оценка получала чужой индекс, и «2» превращалась в «1».
+        val remaining = pairs.toMutableList()
+        val assigned = mutableMapOf<Pair<Int, Int>, String>() // (позиция урока, позиция оценки) -> индекс
+
+        spots.filter { it.existingIndex != null }.forEach { spot ->
+            val at = remaining.indexOfFirst {
+                it.first == spot.value && it.second == spot.existingIndex
+            }
+            if (at >= 0) remaining.removeAt(at)
+        }
+
+        // Оставшиеся оценки получают оставшиеся веса этого значения по порядку.
+        spots.filter { it.existingIndex == null }.forEach { spot ->
+            val at = remaining.indexOfFirst { it.first == spot.value }
+            if (at >= 0) {
+                assigned[spot.lessonPos to spot.gradePos] = remaining.removeAt(at).second
+            }
+        }
+        if (assigned.isEmpty()) return lessons
+
+        return lessons.mapIndexed { lessonPos, lesson ->
+            val parts = lesson.grade.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return@mapIndexed lesson
+            val rebuilt = parts.mapIndexed inner@{ pos, part ->
+                val index = assigned[lessonPos to pos] ?: return@inner part
+                val raw = part.substringBefore('(').trim()
+                if (part.contains('(')) part else "$raw ($index)"
+            }
+            lesson.copy(grade = rebuilt.joinToString(", "))
+        }
+    }
+
+    /** Оценки («5», «4 (2)», …), найденные в блоке без урока. */
+    private fun orphanGrades(block: List<String>): List<String> {
+        val values = mutableListOf<String>()
+        for (line in block) {
+            gradeLine.matchEntire(line)?.let { m ->
+                val value = m.groupValues[1].trim()
+                val index = m.groupValues.getOrNull(2).orEmpty().trim()
+                if (value.isNotEmpty()) {
+                    values.add(if (index.isEmpty()) value else "$value ($index)")
+                }
+                return@let
+            }
+            // Индекс отдельной строкой приклеиваем к предыдущей оценке блока.
+            val bare = bareIndexLine.matchEntire(line)?.groupValues?.getOrNull(1)
+            if (bare != null && values.isNotEmpty() && !values.last().contains('(')) {
+                values[values.lastIndex] = "${values.last() } ($bare)"
+            }
+        }
+        return values
+    }
+
+    /** Слияние уже имеющихся оценок с найденными, без повторов. */
+    private fun mergeGradeText(existing: String, extra: List<String>): String {
+        val parts = existing.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        extra.forEach { if (!parts.contains(it)) parts.add(it) }
+        return parts.joinToString(", ")
+    }
+
+    /**
+     * ФАЗА 1 — нарезка экрана на блоки.
+     *
+     * Блок начинается с метки урока: «N урок» (в том числе слипшееся «6 урокЛитература»)
+     * или «N. Название». Всё до следующей метки относится к этому блоку. Посторонний
+     * раздел («Выставлена 11 ноя», «РЕЗУЛЬТАТЫ КЛАССА») закрывает разбор.
+     */
+    private fun splitIntoBlocks(lines: List<String>, hasMarkers: Boolean): List<List<String>> {
+        val blocks = mutableListOf<MutableList<String>>()
+        var head: List<String>? = null
+        // После инициалов профиля («АГ») идут цифры оценок, которые к урокам
+        // отношения не имеют. Пропускаем всё до следующей настоящей метки.
+        var skipTail = false
+
+        for ((i, line) in lines.withIndex()) {
+            // Строки шапки/профиля уроком не считаются и блок не начинают.
+            if (junkLine.containsMatchIn(line)) continue
+
+            // Посторонний раздел закрывает список уроков, но только если уроки
+            // уже начались. Иначе «Средний балл» в шапке экрана оборвал бы всё.
+            if (isSectionHeader(line)) {
+                if (blocks.isNotEmpty()) break else continue
+            }
+            if (breakMarker.containsMatchIn(line)) continue
+
+            val marker = findMarker(line)
+            if (marker != null) {
+                skipTail = false
+                blocks.add(mutableListOf(line))
+                head = null
+                continue
+            }
+
+            if (skipTail) continue
+            if (isInitialsToken(line)) {
+                skipTail = true
+                continue
+            }
+
+            if (hasMarkers) {
+                // Название могло остаться только в ярлыке — блок уже начат меткой.
+                blocks.lastOrNull()?.add(line)
+                continue
+            }
+
+            // Режим без меток: «1. Название». Строка начинает урок, если под ней
+            // время/кабинет, следующий урок или это последняя строка экрана.
+            val dotted = findDotMarker(line)
+            val next = lines.getOrNull(i + 1)
+            val nextStartsBlock = next == null ||
+                timeRange.containsMatchIn(next) || roomRx.containsMatchIn(next) ||
+                findDotMarker(next) != null
+            if (dotted != null && nextStartsBlock && looksLikeSubject(dotted.second)) {
+                blocks.add(mutableListOf(line))
+                head = null
+                continue
+            }
+
+            if (blocks.isEmpty()) {
+                head = (head.orEmpty() + line)
+            } else {
+                blocks.last().add(line)
+            }
+        }
+
+        // Строки над первым уроком («Расписание», «Среда») — тоже блок-кандидат:
+        // в режиме без меток урок может быть набран без номера.
+        if (head != null && !hasMarkers) blocks.add(0, head.toMutableList())
+        return blocks
+    }
+
+    /** ФАЗА 2 и 3 — вытащить поля из блока и собрать урок. */
+    private fun parseBlock(block: List<String>): Lesson? {
+        val m = RowBuilder()
+
+        // Метка: номер урока + возможное название прямо в строке ярлыка.
+        val first = block.firstOrNull().orEmpty()
+        findMarker(first)?.let { marker ->
+            m.number = marker
+            m.numbered = true
+            // Название из ярлыка «6 урокЛитература» берём ТОЛЬКО как запасной вариант:
+            // если ниже придёт чистая ячейка «Литература», она важнее (см. subject).
+            subjectAfterMarker(first).takeIf { it.isNotBlank() }?.let { m.fallbackSubject = it }
+        }
+        findDotMarker(first)?.let { (n, rest) ->
+            m.number = n
+            m.numbered = true
+            val clean = extractGrade(rest, m).first
+            if (clean.isNotBlank()) m.notes += clean
+        }
+        // Метка не найдена — название берём из строки, только если это не дата
+        // и не заголовок: иначе «1 декабря» превращался в урок.
+        if (m.number == 0 && m.notes.isEmpty()) {
+            block.firstOrNull { isRealSubject(it) }?.let { m.notes += it }
+        }
+
+        for (line in block) {
+            if (line == first && m.number > 0) {
+                // Строку-метку уже разобрали, но время/кабинет в ней могут быть.
+                if (timeRange.containsMatchIn(line) || roomRx.containsMatchIn(line)) {
+                    applyDetails(line, m)
+                }
+                continue
+            }
+            if (m.number == 0 && line == m.notes.firstOrNull()) continue
+            applyContent(line, m)
+        }
+
+        // Запасное название из ярлыка — только если чистой ячейки так и не было.
+        if (m.subject.isBlank()) m.fallbackSubject?.let { m.notes.add(0, it) }
+
+        return if (m.numbered) m.build() else m.buildRelaxed()
+    }
+
+    /**
+     * Годится ли строка в название урока.
+     *
+     * Отсекает даты («1 декабря», «Сегодня»), ярлыки с номером урока
+     * («6 урокЛитература») и заголовки разделов — из-за них в расписание
+     * попадали сегодняшняя дата и текст ярлыка.
+     */
+    private fun isRealSubject(line: String): Boolean {
+        if (!looksLikeSubject(line)) return false
+        if (findMarker(line) != null) return false
+        if (looksLikeDateLabel(line)) return false
+        if (numberedDotMarker.containsMatchIn(line)) return false
+        // Шапка и профиль («аватар, Иван Иванов, Ученик») уроком не являются.
+        if (junkLine.containsMatchIn(line)) return false
+        return true
+    }
+
+    /** Служебная строка: только время с кабинетом, без названия. */
+    private fun isSlotOnly(line: String): Boolean {
+        if (!timeRange.containsMatchIn(line)) return false
+        var rest = line.replace(timeRange.find(line)!!.value, " ")
+        roomRx.find(line)?.let { rest = rest.replace(it.value, " ") }
+        teacherRx.find(line)?.let { rest = rest.replace(it.value, " ") }
+        rest = rest.replace(Regex("""[\s\-–—:·|,.()]+"""), "")
+        return rest.isBlank() || !looksLikeSubject(rest)
+    }
+
+    /** Одна строка внутри урока: время, кабинет, учитель, домашка, оценка или название. */
+    private fun applyContent(line: String, m: RowBuilder) {
+        if (!m.hasContent() && m.number <= 0) return
+
+        // 1. Домашка — самая приоритетная проверка: «ДЗ: …», «Домашнее задание …».
+        val hwFound = hwAnywhere.find(line)
+        val hwText = hwFound?.groupValues?.get(1)?.trim().orEmpty()
+        if (hwFound != null && hwText.length >= 2) {
+            m.homework = joinText(m.homework, hwText)
+            return
+        }
+        if (hwLabelOnly.matches(line)) {
+            m.hwLabelSeen = true
+            return
+        }
+        if (m.hwLabelSeen) {
+            m.homework = joinText(m.homework, line)
+            m.hwLabelSeen = false
+            return
+        }
+
+        // 2. Индекс оценки отдельной строкой: после «5» приходит «1», «2» или «3».
+        //    Не приклеиваем его сразу: в дереве доступности индексы иногда идут
+        //    группой после всех оценок («5», «4», «1», «2»). Тогда пары нужно
+        //    восстановить по порядку, иначе вторая оценка получает индекс 1.
+        val bareIndex = bareIndexLine.matchEntire(line)?.groupValues?.getOrNull(1)
+        if (bareIndex != null && m.canAcceptBareIndex()) {
+            m.addBareIndex(bareIndex)
+            return
+        }
+
+        // 3. Оценка отдельной строкой: «5», «4/5», «зачёт», «5 (2)».
+        val whole = gradeLine.matchEntire(line)
+        if (whole != null) {
+            addGrade(m, whole.groupValues[1].trim(), whole.groupValues.getOrNull(2).orEmpty())
+            return
+        }
+
+        // 3. Служебная строка: время, кабинет, учитель. Оценка может стоять в ней же.
+        if (applyDetails(line, m)) {
+            addGradeFromTrailing(line, m)
+            return
+        }
+
+        // 4. Название урока; оценка в конце строки переезжает в поле grade.
+        //    Строку-ярлык «6 урокЛитература» в название не пускаем — иначе в
+        //    пункте появлялось «6 урок литература» вместо «Литература».
+        if (isRealSubject(line)) {
+            val (rest, found) = extractGrade(line, m)
+            m.notes += (if (found) rest else line).trim()
+        }
+    }
+
+    /**
+     * Достаёт оценку из строки и возвращает остаток.
+     *
+     * Понимает «5», «4/5», «зачёт», «5 (2)» — с индексом оценки в скобках.
+     * Индекс сохраняется рядом с оценкой: «5 (2)».
+     */
+    private fun extractGrade(text: String, m: RowBuilder): Pair<String, Boolean> {
+        val whole = gradeLine.matchEntire(text)
+        if (whole != null) {
+            addGrade(m, whole.groupValues[1].trim())
+            return "" to true
+        }
+        val found = trailingGrade.find(text) ?: return text to false
+        val before = text.substring(0, found.range.first).trim()
+        if (before.isEmpty()) return text to false
+        addGrade(m, found.groupValues[1].trim(), found.groupValues.getOrNull(2).orEmpty())
+        return before.trim('-', '–', '—', ':', ',', '·', '|', ' ') to true
+    }
+
+    /** Голая оценка в конце строки со временем: «15:00–15:45 · каб. 308 — 4». */
+    private fun addGradeFromTrailing(text: String, m: RowBuilder) {
+        val found = trailingGrade.find(text) ?: return
+        val before = text.substring(0, found.range.first).trim()
+        if (before.isEmpty()) return
+        addGrade(m, found.groupValues[1].trim(), found.groupValues.getOrNull(2).orEmpty())
+    }
+
+    /**
+     * «Классный час 8А — 5»: отрезает оценку от названия и запоминает её.
+     * Название без оценки попадает в предмет, оценка — в поле grade.
+     */
+    private fun applyTrailingGrade(text: String, m: RowBuilder): String = extractGrade(text, m).first
+
+    /**
+     * Одна оценка к уроку.
+     *
+     * Номер пункта «2. История» не должен превращать двойку в пустоту, поэтому
+     * сравниваем с номером только когда других названий у урока нет вовсе.
+     */
+    private fun addGrade(
+        m: RowBuilder,
+        value: String,
+        index: String = "",
+        ignoreIndexRule: Boolean = true
+    ): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return false
+        if (!ignoreIndexRule && m.number in 1..5 && v == m.number.toString() && m.subject.isBlank()) return false
+        val idx = index.trim().ifEmpty { null }
+        if (m.gradeEntries.any { it.first == v && it.second == idx }) return false
+        m.gradeEntries.add(v to idx)
+        return true
+    }
+
+    /** Несколько оценок за урок: «5» и «4» → «5, 4», повторы не дублируются. */
+    private fun joinGrade(existing: String, value: String): String {
+        if (value.isBlank()) return existing
+        if (existing.isBlank()) return value
+        val parts = existing.split(',').map { it.trim() }
+        if (parts.contains(value)) return existing
+        return (parts + value).joinToString(", ")
+    }
+
+    /** Время, кабинет, учитель. Возвращает true, если строка целиком служебная. */
+    private fun applyDetails(line: String, m: RowBuilder): Boolean {
+        val time = timeRange.find(line)
+        if (time != null) {
+            if (m.start.isBlank()) {
+                m.start = clock(time.groupValues[1], time.groupValues[2])
+                m.end = clock(time.groupValues[3], time.groupValues[4])
+            }
+            // Из «12:30–13:10 · каб. 212» достаём кабинет — раньше, чем
+            // вырежем время, иначе номер кабинета может потеряться.
+            if (m.room.isBlank()) {
+                roomRx.find(line)?.let { m.room = it.groupValues[1].trim() }
+            }
+            val teacher = teacherRx.find(line)
+            if (m.teacher.isBlank() && teacher != null) {
+                m.teacher = teacher.groupValues[1].trim()
+            }
+            // Если кроме времени остался осмысленный текст — это название предмета.
+            var rest = line.replace(time.value, " ")
+                .replace(Regex("""(?iu)(?:каб\.?|кабинет|ауд\.?|класс)\s*[0-9]{1,3}\s?[а-яёa-z]?"""), " ")
+            // Пустую строку replace() вставляет между всеми символами: без
+            // проверки «Алгебра» превращалась бы в «А л г е б р а».
+            if (teacher != null) rest = rest.replace(teacher.value, " ")
+            rest = rest
+                .replace(Regex("""\s+"""), " ")
+                .trim(' ', '-', '–', '—', ':', ',', '.', '·')
+            if (rest.isNotBlank() && looksLikeSubject(rest) && m.subject.isBlank()) {
+                m.notes += cleanSubject(rest)
+            }
+            return true
+        }
+        val isRoomLine = roomRx.containsMatchIn(line)
+        val isTeacherLine = teacherRx.containsMatchIn(line)
+        if (m.room.isBlank() && isRoomLine) {
+            m.room = roomRx.find(line)?.groupValues?.get(1)?.trim().orEmpty()
+        }
+        if (m.teacher.isBlank() && isTeacherLine) {
+            m.teacher = teacherRx.find(line)?.groupValues?.get(1)?.trim().orEmpty()
+        }
+        // Строка «каб. 12» или «Учитель: Петрова» — служебная, название не несёт.
+        return isRoomLine || isTeacherLine
+    }
+
+    /** Ищет метку «N урок» / «Урок N» и возвращает номер. */
+    private fun findMarker(line: String): Int? {
+        // «19 уроков» — это количество, а не отметка урока.
+        if (lessonCounter.containsMatchIn(line)) return null
+        lessonMarker.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        lessonMarkerReversed.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        return null
+    }
+
+    /** Метка в виде «6. Название» — возвращает номер и остаток строки. */
+    private fun findDotMarker(line: String): Pair<Int, String>? {
+        // Заголовок постороннего раздела («12. РЕЗУЛЬТАТЫ КЛАССА») — не урок.
+        // Проверяем это здесь, иначе такая строка попадёт в расписание.
+        if (isSectionHeader(line)) return null
+        if (lessonCounter.containsMatchIn(line)) return null
+        if (timeRange.containsMatchIn(line)) return null
+        if (roomRx.containsMatchIn(line)) return null
+        if (gradeLine.matches(line)) return null
+        val m = numberedDotMarker.matchEntire(line) ?: return null
+        val n = m.groupValues[1].toIntOrNull() ?: return null
+        if (n !in 1..20) return null
+        return n to m.groupValues[2].trim()
+    }
+
+    /**
+     * Строка начинает посторонний раздел после уроков.
+     *
+     * Понимает оба вида: «РЕЗУЛЬТАТЫ КЛАССА», «Выставлена 11 ноя» и нумерованный
+     * пункт «12. РЕЗУЛЬТАТЫ КЛАССА». Именно эта проверка не даёт попасть в
+     * расписание блокам оценок внизу дневника.
+     */
+    private fun isSectionHeader(line: String): Boolean {
+        if (sectionStop.containsMatchIn(line) || headerNoise.containsMatchIn(line)) return true
+        numberedSectionHeader(line)?.let { return true }
+        return false
+    }
+
+    /** «12. РЕЗУЛЬТАТЫ КЛАССА» — нумерованный пункт постороннего раздела. */
+    private fun numberedSectionHeader(line: String): Int? {
+        val m = numberedDotMarker.matchEntire(line) ?: return null
+        val rest = m.groupValues[2].trim()
+        return if (headerNoise.containsMatchIn(rest) || sectionStop.containsMatchIn(rest)) {
+            m.groupValues[1].toIntOrNull()
+        } else {
+            null
+        }
+    }
+
+    /** Текст после слова «урок» в строке с меткой: «1 урок — Алгебра» -> «Алгебра». */
+    private fun afterMarkerText(line: String): String {
+        val marker = lessonMarker.find(line) ?: return ""
+        return line.substring(marker.range.last + 1)
+            .replace(Regex("""^\s*[-–—:.,№]*\s*"""), "")
+            .trim()
+    }
+
+    /**
+     * Название урока из строки-ярлыка «6 урокЛитература» -> «Литература».
+     * Нужно, если ячейка урока на экране есть только в этой строке.
+     */
+    private fun subjectAfterMarker(line: String): String {
+        // У «6 урокЛитература» слова «урок» отдельным словом нет — отрезаем
+        // сам хвост «урок» плюс склеенное с ним название.
+        val tail = line.substringAfter("урок", "")
+        val cleaned = tail
+            .replace(Regex("""^(?iu)(?:а|у|ом|е|и|ов)?\s*"""), "")
+            .replace(Regex("""^[\s\-–—:.,№]*"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', '–', '—', ':', ',', '.')
+        return if (looksLikeSubject(cleaned)) cleaned else ""
+    }
+
+    /**
+     * Строка экрана «Моей школы». Всё, что относится к уроку после его метки
+     * (время, кабинет, домашка), копится в [LessonBuilder].
+     */
+    private class RowBuilder {
+        var number: Int = 0
+        var numbered: Boolean = false
+        var start: String = ""
+        var end: String = ""
+        var room: String = ""
+        var teacher: String = ""
+        var homework: String = ""
+        /** Оценки урока парами «значение + индекс»: («5», «2»), («4», null). */
+        val gradeEntries: MutableList<Pair<String, String?>> = mutableListOf()
+        /** Индексы, пришедшие отдельными строками: (сколько оценок уже было, индекс). */
+        private val bareIndices: MutableList<Pair<Int, String>> = mutableListOf()
+        var fallbackSubject: String? = null
+        var hwLabelSeen: Boolean = false
+        val notes: MutableList<String> = mutableListOf()
+
+        /** Есть ли оценка, которой ещё можно отдать отдельный индекс. */
+        fun canAcceptBareIndex(): Boolean =
+            gradeEntries.count { it.second == null } > bareIndices.size
+
+        fun addBareIndex(value: String) {
+            bareIndices.add(gradeEntries.size to value)
+        }
+
+        /** «5 (2), 4 (1)» — индекс печатается рядом с оценкой, как в журнале. */
+        val grade: String
+            get() = resolvedGrades().joinToString(", ") { (value, index) ->
+                if (index == null) value else "$value ($index)"
+            }
+
+        /**
+         * Раздаёт индексы, пришедшие отдельными строками.
+         *
+         * Индекс видит только оценки, которые были ДО него. Если индексов
+         * пришло столько же, сколько оценок, пары идут по порядку («5», «4»,
+         * «1», «2» → 5 (1), 4 (2)); если индекс один, он относится к последней
+         * оценке; если индексов больше, лишние не превращаются в оценки.
+         */
+        private fun resolvedGrades(): List<Pair<String, String?>> {
+            if (bareIndices.isEmpty()) return gradeEntries
+            val assigned = gradeEntries.map { it.second }.toMutableList()
+            var i = 0
+            while (i < bareIndices.size) {
+                val gradeCount = bareIndices[i].first
+                val values = mutableListOf<String>()
+                while (i < bareIndices.size && bareIndices[i].first == gradeCount) {
+                    values.add(bareIndices[i].second)
+                    i++
+                }
+                val candidates = (0 until minOf(gradeCount, assigned.size))
+                    .filter { assigned[it] == null }
+                if (candidates.isEmpty()) continue
+
+                if (values.size == 1) {
+                    assigned[candidates.last()] = values[0]
+                } else {
+                    val targets = if (values.size <= candidates.size) {
+                        candidates.takeLast(values.size)
+                    } else {
+                        candidates
+                    }
+                    targets.forEachIndexed { pos, gradePos ->
+                        assigned[gradePos] = values[pos]
+                    }
+                }
+            }
+            return gradeEntries.mapIndexed { pos, entry -> entry.first to assigned[pos] }
+        }
+
+        val subject: String
+            get() = notes.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        fun hasContent(): Boolean =
+            start.isNotBlank() || room.isNotBlank() || teacher.isNotBlank() ||
+                homework.isNotBlank() || notes.any { it.isNotBlank() }
+
+        /** Строка считается уроком, только если у неё есть номер и название предмета. */
+        fun build(): Lesson? {
+            val name = subject
+            if (number <= 0 || name.isBlank()) return null
+            return Lesson(
+                index = number,
+                start = start,
+                end = end,
+                subject = name,
+                room = room,
+                teacher = teacher,
+                homework = homework,
+                grade = grade,
+                source = "screen"
+            )
+        }
+
+        /**
+         * Режим без меток: нужен номер или хотя бы время/домашка.
+         *
+         * Одной оценки недостаточно: в профиле и на экране оценок «АГ» с
+         * цифрами — это не урок. Настоящая строка расписания всегда несёт
+         * время, а ДЗ приходит к уже найденному уроку.
+         */
+        fun buildRelaxed(): Lesson? {
+            val name = subject
+            if (name.isBlank()) return null
+            val hasEvidence = number > 0 || start.isNotBlank() || homework.isNotBlank()
+            if (!hasEvidence) return null
+            return Lesson(
+                index = number,
+                start = start,
+                end = end,
+                subject = name,
+                room = room,
+                teacher = teacher,
+                homework = homework,
+                grade = grade,
+                source = "screen"
+            )
+        }
+    }
+
+
+    /** Соседние одинаковые строки — самый частый вид дубля в дереве доступности. */
+    private fun List<String>.dedupeAdjacent(): List<String> {
+        val out = ArrayList<String>(size)
+        for (line in this) if (out.lastOrNull() != line) out.add(line)
+        return out
+    }
+
+    /**
+     * Иногда всё содержимое приходит дважды подряд: [заголовок, 1., Алгебра, 08:30–09:15, …]
+     * повторяется целиком. Если вторая половина списка совпадает с первой — оставляем одну.
+     */
+    private fun List<String>.dropWholeBlockDuplicates(): List<String> {
+        val n = size
+        if (n % 2 != 0) return this
+        val half = n / 2
+        val first = subList(0, half)
+        val second = subList(half, n)
+        return if (first == second) second else this
+    }
+
+    /** Убирает названия дней недели/месяцев из поля предмета. */
+    private fun settleDates(lessons: List<Lesson>): List<Lesson> =        lessons
+            .map { lesson -> lesson.copy(subject = if (looksLikeDateLabel(lesson.subject)) "" else lesson.subject) }
+            .sortedBy { it.index }
+
+    private fun looksLikeDateLabel(value: String): Boolean {
+        val v = value.lowercase().trim()
+        if (v.isEmpty()) return false
+        // Отсекаем только явную дату: «среда», «30 ноября», «сегодня, 30.11».
+        // «Русский язык» или «История» сюда не попадают.
+        val hasDate = dateNumber.containsMatchIn(v)
+        val hasDay = dayLabel.containsMatchIn(v)
+        val hasMonth = monthLabel.containsMatchIn(v)
+        return (hasDay && (hasMonth || hasDate)) || (hasMonth && hasDate)
+    }
+
+    /**
+     * Последняя линия обороны против дублей: один и тот же урок (то же время,
+     * тот же предмет, тот же номер) не должен показываться дважды, даже если
+     * парсер создал его из разных узлов. Слияние идёт «мягко» — название
+     * предмета и кабинет дополняются, а не теряются.
+     */
+    fun dedupe(lessons: List<Lesson>): List<Lesson> {
+        val result = ArrayList<Lesson>(lessons.size)
+        for (lesson in lessons) {
+            val existingIndex = result.indexOfFirst { sameLesson(it, lesson) }
+            if (existingIndex < 0) {
+                result.add(lesson)
+                continue
+            }
+            val existing = result[existingIndex]
+            result[existingIndex] = existing.copy(
+                start = existing.start.ifBlank { lesson.start },
+                end = existing.end.ifBlank { lesson.end },
+                subject = when {
+                    existing.subject.isBlank() -> lesson.subject
+                    lesson.subject.isBlank() -> existing.subject
+                    lesson.subject.length > existing.subject.length -> lesson.subject
+                    else -> existing.subject
+                },
+                room = existing.room.ifBlank { lesson.room },
+                teacher = existing.teacher.ifBlank { lesson.teacher },
+                homework = when {
+                    existing.homework.isBlank() -> lesson.homework
+                    lesson.homework.isBlank() -> existing.homework
+                    existing.homework.contains(lesson.homework) -> existing.homework
+                    lesson.homework.contains(existing.homework) -> lesson.homework
+                    else -> joinTextKeepingHomework(existing.homework, lesson.homework)
+                }
+            )
+        }
+        return result.sortedBy { it.index }
+    }
+
+    private fun sameLesson(a: Lesson, b: Lesson): Boolean {
+        val sameTime = a.start.isNotBlank() && a.start == b.start && a.end == b.end
+        val sameName = a.subject.isNotBlank() && b.subject.isNotBlank() && looksSame(a.subject, b.subject)
+        val bothBlankSubject = a.subject.isBlank() && b.subject.isBlank()
+        val sameSlot = a.index > 0 && a.index == b.index && !bothBlankSubject
+
+        // Один урок, если:
+        //  - совпало время и предмет (типичный дубль узлов);
+        //  - совпало время, а у одной из записей предмет пустой (добор данных);
+        //  - совпал номер урока и предмет не противоречит (вёрстка без времени:
+        //    «1. Алгебра» / «2. История» — время не мешает склеить).
+        return when {
+            sameTime -> sameName || bothBlankSubject
+            sameSlot -> sameName
+            else -> false
+        }
+    }
+
+    /** «Алгебра» и «Алгебра (Петрова)» — один предмет: сравниваем по началу. */
+    private fun looksSame(a: String, b: String): Boolean {
+        val x = a.trim().lowercase()
+        val y = b.trim().lowercase()
+        if (x == y) return true
+        if (x.contains(y) || y.contains(x)) return true
+        val n = minOf(x.length, y.length, 4)
+        return n >= 4 && x.take(n) == y.take(n)
+    }
+
+
+    /** Склеивает две версии домашки, не повторяя уже присутствующий текст. */
+    private fun joinTextKeepingHomework(a: String, b: String): String {
+        val partsA = a.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val partsB = b.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val merged = LinkedHashSet(partsA)
+        partsB.forEach { part -> if (merged.none { it.contains(part) || part.contains(it) }) merged.add(part) }
+        return merged.joinToString("; ")
+    }
+
+    /** Понимает пуши вида «Домашнее задание по алгебре: № 123, стр. 45». */
+    fun parseHomeworkNotice(title: String, body: String): HomeworkNotice? {
+        val t = title.trim()
+        val b = body.trim()
+        val lower = "$t $b".lowercase()
+        val looksLikeHomework = lower.contains("домашн") || lower.contains("задани") || lower.contains("дз")
+        if (!looksLikeHomework) return null
+
+        val subject = hwSubjectRx.find(t)?.groupValues?.get(1)?.trim()
+            ?.trim('-', '–', '—', ':', ',', '.')
+            ?.takeIf { it.length >= 2 }
+            .orEmpty()
+
+        val text = when {
+            b.isNotBlank() && b.length >= 3 -> b
+            t.length >= 3 -> t
+            else -> return null
+        }
+        return HomeworkNotice(subject = subject, text = text)
+    }
+
+    private fun clock(h: String, m: String): String =
+        "%02d:%02d".format(h.toIntOrNull() ?: 0, m.toIntOrNull() ?: 0)
+
+    private fun looksLikeSubject(line: String): Boolean {
+        if (line.length < 2 || line.length > 70) return false
+        if (ignoredLines.contains(line.lowercase().trim())) return false
+        if (timeRange.containsMatchIn(line)) return false
+        if (hwLabelOnly.matches(line)) return false
+        // Подписи вида «Домашнее задание», «Оценки за неделю», «Срок сдачи» — не предметы.
+        if (schoolNoise.containsMatchIn(line)) return false
+        if (hwTextStart.containsMatchIn(line)) return false
+        // «РЕЗУЛЬТАТЫ КЛАССА» — блок, а не урок. Проверять sectionStop здесь нельзя:
+        // «Классный час» и «СОЧ по литературе» содержат «час» и «соч» — обычные уроки.
+        if (headerNoise.containsMatchIn(line)) return false
+        val letters = line.count { it.isLetter() }
+        return letters >= 2
+    }
+
+    private fun cleanSubject(raw: String): String {
+        var s = raw
+        roomRx.find(s)?.let { s = s.replace(it.value, " ") }
+        teacherRx.find(s)?.let { s = s.replace(it.value, " ") }
+        s = s.replace(noise, " ").trim()
+        s = s.substringBefore("  ").trim()
+        s = s.trim('-', '–', '—', ':', ',', '.', ' ')
+        return if (s.count { it.isLetter() } >= 2) s else ""
+    }
+
+    private fun joinText(a: String, b: String): String =
+        if (a.isBlank()) b else if (b.isBlank()) a else "$a; $b"
+}
+
+/**
+ * Склейка новых данных со старыми.
+ *
+ * Правило простое и важно: скрин экрана — это СНИМОК, а не список добавлений.
+ * Если экран прочитан успешно (в нём есть уроки), он заменяет день целиком,
+ * а старые данные подхватываются только как дополнение (домашка, кабинет).
+ * Иначе каждый проход прокрутки добавлял бы полный набор уроков ещё раз —
+ * именно поэтому цикл «13 → 15» и рос.
+ */
+object SchoolMerger {
+
+    fun merge(
+        current: SchoolData,
+        incoming: SchoolDay,
+        source: String,
+        now: Long = System.currentTimeMillis()
+    ): SchoolData {
+        if (incoming.lessons.isEmpty()) return current
+
+        val previous = current.days[incoming.date]
+
+        // Index не уникален: при сборке из отдельных узлов несколько уроков
+        // получают номер 1. Поэтому склеиваем по СОДЕРЖАНИЮ (время + предмет),
+        // а номер считаем производным от порядка.
+        val result = ArrayList<Lesson>()
+        incoming.lessons.sortedBy { it.index }.forEach { fresh ->
+            val old = previous?.lessons?.firstOrNull { sameSlot(it, fresh) }
+            result.add(
+                fresh.copy(
+                    start = fresh.start.ifBlank { old?.start.orEmpty() },
+                    end = fresh.end.ifBlank { old?.end.orEmpty() },
+                    subject = fresh.subject.ifBlank { old?.subject.orEmpty() },
+                    room = fresh.room.ifBlank { old?.room.orEmpty() },
+                    teacher = fresh.teacher.ifBlank { old?.teacher.orEmpty() },
+                    homework = fresh.homework.ifBlank { old?.homework.orEmpty() },
+                    homeworkDue = fresh.homeworkDue.ifBlank { old?.homeworkDue.orEmpty() },
+                    grade = fresh.grade.ifBlank { old?.grade.orEmpty() },
+                    source = source
+                )
+            )
+        }
+
+        // Уроки, которых на этом скрине не было, но которые были раньше, сохраняем —
+        // экран может быть прокручен не целиком.
+        previous?.lessons?.forEach { old ->
+            if (result.none { sameSlot(it, old) }) result.add(old)
+        }
+
+        val ordered = JournalParser.dedupe(result)
+            .sortedWith(compareBy({ it.start.ifBlank { "99:99" } }, { it.subject }))
+            .mapIndexed { i, lesson -> lesson.copy(index = i + 1) }
+
+        val day = SchoolDay(date = incoming.date, lessons = ordered, updatedAt = now)
+        return current.copy(
+            days = current.days + (incoming.date to day),
+            updatedAt = now,
+            source = source
+        )
+    }
+
+    /** Один и тот же урок: совпало время, либо совпал предмет при пустом времени. */
+    private fun sameSlot(a: Lesson, b: Lesson): Boolean {
+        if (a.start.isNotBlank() && a.start == b.start) return true
+        val x = a.subject.trim().lowercase()
+        val y = b.subject.trim().lowercase()
+        if (x.isEmpty() || y.isEmpty()) return false
+        if (a.start.isBlank() && b.start.isBlank()) return x == y
+        return false
+    }
+
+    /**
+     * Прикрепляет домашку из уведомления к подходящему уроку.
+     * Если предмет не угадывается — кладём в первый урок без домашки.
+     */
+    fun attachHomework(
+        current: SchoolData,
+        date: String,
+        subjectHint: String,
+        homework: String,
+        now: Long = System.currentTimeMillis()
+    ): SchoolData {
+        val day = current.days[date] ?: return current
+        if (day.lessons.isEmpty()) return current
+
+        val target = day.lessons.firstOrNull { l -> sameSubject(l.subject, subjectHint) }
+            ?: day.lessons.firstOrNull { it.homework.isBlank() }
+
+        if (target == null) return current
+
+        val updatedLessons = day.lessons.map { l ->
+            if (l.index == target.index) {
+                l.copy(homework = if (l.homework.isBlank()) homework else l.homework + "; " + homework)
+            } else l
+        }
+        val updatedDay = day.copy(lessons = updatedLessons, updatedAt = now)
+        return current.copy(days = current.days + (date to updatedDay), updatedAt = now)
+    }
+
+    /**
+     * «Алгебра» и «по алгебре» должны считаться одним предметом,
+     * поэтому сравниваем ещё и по общему началу слова.
+     */
+    private fun sameSubject(a: String, b: String): Boolean {
+        val x = a.trim().lowercase().replace('ё', 'е')
+        val y = b.trim().lowercase().replace('ё', 'е')
+        if (x.isEmpty() || y.isEmpty()) return false
+        if (x.contains(y) || y.contains(x)) return true
+        val n = minOf(x.length, y.length, 5)
+        return n >= 4 && x.take(n) == y.take(n)
+    }
+}
