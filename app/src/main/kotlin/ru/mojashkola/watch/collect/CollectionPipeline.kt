@@ -40,7 +40,7 @@ object CollectionPipeline {
                 }
                 val merged = SchoolMerger.merge(SchoolStore.snapshot(app), day, "screen:$pkg")
                 SchoolStore.save(app, merged)
-                _message.value = "С экрана: ${day.lessons.size} уроков на ${Dates.short(date)}"
+                _message.value = "С экрана: ${day.lessons.size} уроков на ${Dates.short(day.date)}"
             } catch (t: Throwable) {
                 Log.w(TAG, "не разобрал экран", t)
             }

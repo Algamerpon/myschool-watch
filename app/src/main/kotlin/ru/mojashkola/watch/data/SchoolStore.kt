@@ -14,7 +14,10 @@ import ru.mojashkola.watch.sync.WatchSync
  */
 object SchoolStore {
 
-    private const val PREFS = "school_store_v1"
+    // v2: прежняя версия парсера могла положить оценки не на те уроки и
+    // смешать расписания разных дней. Старый кэш не используем — данные
+    // заново прочитаются с экрана «Моей школы».
+    private const val PREFS = "school_store_v2"
     private const val KEY_DATA = "data"
     private const val KEY_LAST_SYNC = "last_sync"
 

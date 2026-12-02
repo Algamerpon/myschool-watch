@@ -3,6 +3,9 @@ package ru.mojashkola.watch.shared.parse
 import ru.mojashkola.watch.shared.model.Lesson
 import ru.mojashkola.watch.shared.model.SchoolDay
 import ru.mojashkola.watch.shared.model.SchoolData
+import java.time.DayOfWeek
+import java.time.LocalDate
+import kotlin.math.abs
 
 /**
  * Разбор текста экрана «Моей школы».
@@ -86,6 +89,39 @@ object JournalParser {
     /** Домашка внутри компактной строки. */
     private val compactHomework = Regex("""(?iu)домашнее\s+задание\s*,\s*(.+)$""")
     private val bareIndexLine = Regex("""(?iu)^\s*[(\[]?\s*([1-3])\s*[)\]]?\s*$""")
+
+    /**
+     * Строка списка оценок: «оценки, вес оценки, Химия, Учебное задание».
+     * В отличие от расписания, здесь есть название предмета и вид работы,
+     * но нет времени урока.
+     */
+    private val gradesCombinedRow = Regex(
+        """(?iu)^\s*оценки\s*,\s*вес\s+оценки\s*,\s*(.+)$"""
+    )
+
+    /** Выбранный день в полосе недели: «Пн, 30, 30» (число повторяется). */
+    private val selectedDayStrip = Regex(
+        """(?iu)^\s*(Пн|Вт|Ср|Чт|Пт|Сб|Вс)\s*,\s*(\d{1,2})\s*(?:,\s*(\d{1,2})\s*)?$"""
+    )
+
+    /** Заголовок дня на экране оценок: «30 НОЯБРЯ». */
+    private val dayHeader = Regex(
+        """(?iu)^\s*(\d{1,2})\s+(январ[яь]|феврал[яь]|март[а]?|апрел[яь]|ма[яй]|""" +
+            """июн[яь]|июл[яь]|август[а]?|сентябр[яь]|октябр[яь]|ноябр[яь]|декабр[яь])\s*$"""
+    )
+
+    private val russianMonths = mapOf(
+        "январ" to 1, "феврал" to 2, "март" to 3, "апрел" to 4,
+        "ма" to 5, "июн" to 6, "июл" to 7, "август" to 8,
+        "сентябр" to 9, "октябр" to 10, "ноябр" to 11, "декабр" to 12
+    )
+
+    private val russianWeekdays = mapOf(
+        "пн" to DayOfWeek.MONDAY, "вт" to DayOfWeek.TUESDAY,
+        "ср" to DayOfWeek.WEDNESDAY, "чт" to DayOfWeek.THURSDAY,
+        "пт" to DayOfWeek.FRIDAY, "сб" to DayOfWeek.SATURDAY,
+        "вс" to DayOfWeek.SUNDAY
+    )
 
     /**
      * Инициалы из профиля: в дереве доступности аватар отдаёт отдельным узлом
@@ -191,6 +227,18 @@ object JournalParser {
         // «1 2 3 … 9» из нижней навигации — не индексы оценок.
         val lines = rawLines.withoutDigitScale()
 
+        // Вкладка «Оценки» — это отдельный экран: предметы и оценки без времени,
+        // но с явной датой. Его нельзя разбирать как расписание, иначе дата
+        // («30 ноября») становится уроком, а оценки уезжают на «сегодня».
+        if (looksLikeGradesScreen(lines)) {
+            parseGradesDay(lines, date)?.let { return it }
+        }
+
+        // Дата выбранного дня. На экране расписания её видно по полосе недели
+        // («Пн, 30, 30»), на экране оценок — по заголовку («30 НОЯБРЯ»).
+        // Без этого оценки за прошлый день попадали на сегодняшние уроки.
+        val screenDate = detectScreenDate(lines, date)
+
         val hasMarkers = lines.any { findMarker(it) != null }
 
         // Блок весов в конце экрана не привязан ни к одному уроку. Его нельзя
@@ -217,7 +265,7 @@ object JournalParser {
             val blocks = splitIntoBlocks(bodyLines, hasMarkers)
             val filled = fillGradesFromBlocks(compact, blocks)
             return SchoolDay(
-                date = date,
+                date = screenDate,
                 lessons = settleDates(applyGradeWeights(filled, trailingPairs)).dropJunkLessons(),
                 updatedAt = System.currentTimeMillis()
             )
@@ -238,10 +286,174 @@ object JournalParser {
 
         val result = if (hasMarkers) lessons else lessons.ifEmpty { listOfNotNull(parseBlock(bodyLines)) }
         return SchoolDay(
-            date = date,
+            date = screenDate,
             lessons = settleDates(applyGradeWeights(result, trailingPairs)).dropJunkLessons(),
             updatedAt = System.currentTimeMillis()
         )
+    }
+
+    // --- Экран «Оценки» и дата выбранного дня --------------------------------
+
+    /**
+     * Похоже ли это на вкладку «Оценки»: список предметов с оценками,
+     * без времени уроков. Признаки — сортировка «По дате / По предмету»
+     * и строки вида «оценки, вес оценки, Химия, Учебное задание».
+     */
+    private fun looksLikeGradesScreen(lines: List<String>): Boolean {
+        var sorters = 0
+        var combinedRows = 0
+        for (line in lines) {
+            if (line.equals("По дате", ignoreCase = true) ||
+                line.equals("По предмету", ignoreCase = true)
+            ) {
+                sorters++
+            }
+            if (gradesCombinedRow.matches(line)) combinedRows++
+        }
+        return combinedRows > 0 || sorters >= 2
+    }
+
+    /**
+     * Разбирает экран «Оценки».
+     *
+     * Предметы идут в том же порядке, что и пары «оценка / вес» в конце списка.
+     * Привязка по порядку здесь надёжна: это один визуальный список, а не
+     * разрозненные блоки дерева. Именно поэтому экран оценок нельзя разбирать
+     * общим механизмом весов — там порядок теряется.
+     */
+    private fun parseGradesDay(lines: List<String>, fallbackDate: String): SchoolDay? {
+        val dateIso = detectScreenDate(lines, fallbackDate)
+
+        val subjects = mutableListOf<String>()
+        for (line in lines) {
+            val m = gradesCombinedRow.matchEntire(line) ?: continue
+            val parts = m.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val subject = parts.firstOrNull() ?: continue
+            if (subject.length < 2) continue
+            if (looksLikeDateLabel(subject)) continue
+            if (subject.contains("оценк", ignoreCase = true)) continue
+            if (!subjects.contains(subject)) subjects.add(subject)
+        }
+        if (subjects.isEmpty()) return null
+
+        val pairs = collectGradePairs(lines)
+        if (pairs.isEmpty()) return null
+
+        val bySubject = LinkedHashMap<String, MutableList<String>>()
+        val count = minOf(subjects.size, pairs.size)
+        for (i in 0 until count) {
+            val (value, index) = pairs[i]
+            val grade = if (index.isBlank()) value else "$value ($index)"
+            bySubject.getOrPut(subjects[i]) { mutableListOf() }.add(grade)
+        }
+        if (bySubject.isEmpty()) return null
+
+        val lessons = bySubject.entries.mapIndexed { _, (subject, grades) ->
+            Lesson(
+                // У экрана «Оценки» нет надёжного порядка уроков, поэтому номер
+                // не задаём: иначе при склейке с расписанием тот же предмет
+                // выглядит как другой урок и появляется дубль.
+                index = 0,
+                subject = subject,
+                grade = grades.joinToString(", "),
+                source = "screen"
+            )
+        }
+        return SchoolDay(date = dateIso, lessons = lessons, updatedAt = System.currentTimeMillis())
+    }
+
+    /**
+     * Пары «оценка → вес» из конца списка оценок:
+     * «5», «оценки», «1», «вес оценки» (иногда без строки «оценки»).
+     */
+    private fun collectGradePairs(lines: List<String>): List<Pair<String, String>> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        var i = 0
+        while (i <= lines.size - 4) {
+            val value = gradeLine.matchEntire(lines[i])?.groupValues?.get(1)?.trim()
+            val label = lines[i + 1]
+            val index = bareIndexLine.matchEntire(lines[i + 2])?.groupValues?.get(1)
+            val marker = lines[i + 3]
+            if (value != null && index != null &&
+                label.contains("оценк", ignoreCase = true) &&
+                marker.contains("вес оценки", ignoreCase = true)
+            ) {
+                pairs.add(value to index)
+                i += 4
+            } else {
+                i++
+            }
+        }
+        if (pairs.isNotEmpty()) return pairs
+
+        var j = 0
+        while (j <= lines.size - 3) {
+            val value = gradeLine.matchEntire(lines[j])?.groupValues?.get(1)?.trim()
+            val index = bareIndexLine.matchEntire(lines[j + 1])?.groupValues?.get(1)
+            val marker = lines[j + 2].contains("вес оценки", ignoreCase = true)
+            if (value != null && index != null && marker) {
+                pairs.add(value to index)
+                j += 3
+            } else {
+                j++
+            }
+        }
+        return pairs
+    }
+
+    /**
+     * Дата выбранного дня: заголовок «30 НОЯБРЯ» или повторённый номер
+     * в полосе недели («Пн, 30, 30»). Если ничего не нашли — оставляем дату,
+     * переданную вызывающим кодом.
+     */
+    private fun detectScreenDate(lines: List<String>, fallbackDate: String): String {
+        val today = runCatching { LocalDate.parse(fallbackDate) }.getOrElse { LocalDate.now() }
+
+        detectDayHeader(lines, today)?.let { return it.toString() }
+        detectSelectedWeekDay(lines, today)?.let { return it.toString() }
+        return fallbackDate
+    }
+
+    private fun detectDayHeader(lines: List<String>, today: LocalDate): LocalDate? {
+        for (line in lines) {
+            val m = dayHeader.matchEntire(line) ?: continue
+            val day = m.groupValues[1].toIntOrNull() ?: continue
+            val monthKey = m.groupValues[2].lowercase().take(6)
+            val month = russianMonths.entries
+                .firstOrNull { monthKey.startsWith(it.key) }
+                ?.value ?: continue
+            nearestDate(today, month, day)?.let { return it }
+        }
+        return null
+    }
+
+    private fun nearestDate(today: LocalDate, month: Int, day: Int): LocalDate? {
+        val variants = listOf(today.year - 1, today.year, today.year + 1)
+            .mapNotNull { year ->
+                runCatching { LocalDate.of(year, month, day) }.getOrNull()
+            }
+        return variants.minByOrNull { abs(java.time.temporal.ChronoUnit.DAYS.between(today, it)) }
+    }
+
+    private fun detectSelectedWeekDay(lines: List<String>, today: LocalDate): LocalDate? {
+        for (line in lines) {
+            val m = selectedDayStrip.matchEntire(line) ?: continue
+            val duplicate = m.groupValues[3]
+            // Выбранный день приложение рисует дважды: «Пн, 30, 30». Остальные
+            // дни полосы идут по одному числу («Пн, 30») и выбранными не являются.
+            // Иначе 2 декабря парсер выбирал понедельник 30 ноября.
+            if (duplicate.isEmpty() || duplicate != m.groupValues[2]) continue
+            val dow = russianWeekdays[m.groupValues[1].lowercase()] ?: continue
+            val day = m.groupValues[2].toIntOrNull() ?: continue
+            // Ищем ближайший день с таким числом и днём недели, а не первый
+            // из диапазона: иначе «Пн, 30» в декабре могло выбрать 30 марта.
+            val found = (-370..370).asSequence()
+                .map { today.plusDays(it.toLong()) }
+                .filter { it.dayOfMonth == day && it.dayOfWeek == dow }
+                .minByOrNull { abs(java.time.temporal.ChronoUnit.DAYS.between(today, it)) }
+            if (found != null) return found
+        }
+        return null
     }
 
     /**
@@ -1174,14 +1386,18 @@ object JournalParser {
         val sameName = a.subject.isNotBlank() && b.subject.isNotBlank() && looksSame(a.subject, b.subject)
         val bothBlankSubject = a.subject.isBlank() && b.subject.isBlank()
         val sameSlot = a.index > 0 && a.index == b.index && !bothBlankSubject
+        val untimedName = a.start.isBlank() && b.start.isBlank() && sameName &&
+            (a.index == 0 || b.index == 0)
 
         // Один урок, если:
         //  - совпало время и предмет (типичный дубль узлов);
         //  - совпало время, а у одной из записей предмет пустой (добор данных);
         //  - совпал номер урока и предмет не противоречит (вёрстка без времени:
-        //    «1. Алгебра» / «2. История» — время не мешает склеить).
+        //    «1. Алгебра» / «2. История» — время не мешает склеить);
+        //  - оба без времени и с одним предметом (оценки с экрана «Оценки»).
         return when {
             sameTime -> sameName || bothBlankSubject
+            untimedName -> true
             sameSlot -> sameName
             else -> false
         }
@@ -1340,8 +1556,12 @@ object SchoolMerger {
             return true
         }
         if (!aTimed && !bTimed) {
-            if (a.index > 0 && b.index > 0 && a.index != b.index) return false
-            return subjectMatches
+            // У записей без времени (экран «Оценки») номер урока нестабилен:
+            // он зависит от того, сколько уроков уже накопилось. Склеиваем
+            // по предмету, иначе один и тот же предмет появляется дважды.
+            if (subjectMatches) return true
+            return a.subject.isBlank() && b.subject.isBlank() &&
+                a.index > 0 && a.index == b.index
         }
         // Один урок с временем, другой без: сопоставляем только по предмету.
         return subjectMatches
