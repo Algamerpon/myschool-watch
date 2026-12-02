@@ -85,7 +85,7 @@ class RealDumpTest {
     fun `оценка стоит на своём уроке`() {
         val day = JournalParser.parseScreen(dump, "2026-12-01")
 
-        assertEquals("5 (1)", day.lessons.first { it.index == 2 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 2 }.grade)
         assertTrue(
             "оценка уехала на другой урок: ${day.lessons.filter { it.grade.isNotBlank() }.map { it.index to it.grade }}",
             day.lessons.filter { it.index != 2 }.all { it.grade.isBlank() }
@@ -157,7 +157,7 @@ class RealDumpTest {
             "инициалы попали в уроки: ${day.lessons.map { it.subject }}",
             day.lessons.none { it.subject.equals("ИИ", true) }
         )
-        assertEquals("5 (1)", day.lessons.first { it.index == 2 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 2 }.grade)
     }
 
     @Test

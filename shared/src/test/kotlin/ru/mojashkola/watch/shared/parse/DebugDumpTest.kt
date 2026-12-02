@@ -169,6 +169,28 @@ class DebugDumpTest {
         assertEquals("08:30", day.lessons[0].start)
     }
 
+    @Test
+    fun `замена предмета на том же времени не переносит чужую оценку`() {
+        val first = SchoolMerger.merge(
+            SchoolData(),
+            JournalParser.parseScreen("1 урок, 08:30 – 09:15, каб. 12, Алгебра, 5, вес оценки", "2026-12-02"),
+            "screen"
+        )
+        val second = SchoolMerger.merge(
+            first,
+            JournalParser.parseScreen("1 урок, 08:30 – 09:15, каб. 12, История", "2026-12-02"),
+            "screen"
+        )
+
+        val lessons = second.days["2026-12-02"]!!.lessons
+        val history = lessons.first { it.subject == "История" }
+        assertTrue(
+            "оценка по алгебре переехала на историю: '${history.grade}'",
+            history.grade.isBlank()
+        )
+        assertEquals("5", lessons.first { it.subject == "Алгебра" }.grade)
+    }
+
     // --- Урок без ДЗ не должен дублироваться --------------------------------
 
     @Test

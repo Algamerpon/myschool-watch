@@ -188,54 +188,58 @@ object JournalParser {
             // «АГ» из профиля становится уроком, а чужие индексы разъезжаются.
             .cutAtSectionBoundary()
 
-        // Блок «5 / 2 / вес оценки» внизу экрана — это не оценки уроков, а
-        // метаданные. Убираем его из текста для разбора уроков, но сохраняем
-        // rawLines: по ним applyGradeWeights раздаст индексы оценкам.
-        val lines = rawLines.withoutGradeWeights().withoutDigitScale()
+        // «1 2 3 … 9» из нижней навигации — не индексы оценок.
+        val lines = rawLines.withoutDigitScale()
 
         val hasMarkers = lines.any { findMarker(it) != null }
+
+        // Блок весов в конце экрана не привязан ни к одному уроку. Его нельзя
+        // приклеивать к последней карточке: тогда оценка уезжает не на свой
+        // предмет. Отделяем хвостовой блок и раздаём индексы только там, где
+        // привязка однозначна.
+        val trailingPairs = lines.trailingWeightPairs()
 
         // Основной формат дневника: весь урок одной строкой. Он полнее остальных
         // представлений, поэтому если он есть — берём уроки только из него.
         val compact = parseCompactLessons(lines)
+
+        val bodyLines = when {
+            // В компактном режиме уроки уже содержат оценки, поэтому любой
+            // хвостовой набор троек — это общий блок весов.
+            compact.isNotEmpty() -> lines.withoutTrailingWeightTriples()
+            // Без компактных строк одиночная тройка в конце — скорее оценка
+            // последней карточки, чем общий блок.
+            trailingPairs.size >= 2 -> lines.withoutTrailingWeightTriples()
+            else -> lines
+        }
+
         if (compact.isNotEmpty()) {
-            val blocks = splitIntoBlocks(lines, hasMarkers)
-            val withGrades = fillGradesFromBlocks(compact, blocks)
-            val withWeights = applyGradeWeights(withGrades, rawLines)
+            val blocks = splitIntoBlocks(bodyLines, hasMarkers)
+            val filled = fillGradesFromBlocks(compact, blocks)
             return SchoolDay(
                 date = date,
-                lessons = settleDates(withWeights).dropJunkLessons(),
+                lessons = settleDates(applyGradeWeights(filled, trailingPairs)).dropJunkLessons(),
                 updatedAt = System.currentTimeMillis()
             )
         }
 
-        val blocks = splitIntoBlocks(lines, hasMarkers)
+        // Без компактных строк блоки карточек — единственный источник.
+        val blocks = splitIntoBlocks(bodyLines, hasMarkers)
 
-        // Блоки разбираем по порядку: оценки из блока, у которого не нашлось
-        // собственного урока, отдаём предыдущему — в дневнике они часто идут
-        // отдельной ячейкой под уже показанным уроком.
+        // Блок, из которого не получился урок, НЕ отдаём предыдущему уроку.
+        // Раньше «осиротевшие» цифры приклеивались к последнему уроку, и оценки
+        // уезжали не на свой предмет. Лучше не показать оценку, чем показать
+        // её под чужим уроком.
         val lessons = mutableListOf<Lesson>()
         for (block in blocks) {
-            val parsed = parseBlock(block)
-            if (parsed != null) {
-                lessons.add(parsed)
-            } else if (isUiOnlyBlock(block)) {
-                // Профиль/инициалы и их цифры — не оценки последнего урока.
-                continue
-            } else {
-                val orphan = orphanGrades(block)
-                if (orphan.isNotEmpty() && lessons.isNotEmpty()) {
-                    val last = lessons.removeAt(lessons.lastIndex)
-                    lessons.add(last.copy(grade = mergeGradeText(last.grade, orphan)))
-                }
-            }
+            val parsed = parseBlock(block) ?: continue
+            lessons.add(parsed)
         }
 
-        val result = if (hasMarkers) lessons else lessons.ifEmpty { listOfNotNull(parseBlock(lines)) }
-        val withWeights = applyGradeWeights(result, rawLines)
+        val result = if (hasMarkers) lessons else lessons.ifEmpty { listOfNotNull(parseBlock(bodyLines)) }
         return SchoolDay(
             date = date,
-            lessons = settleDates(withWeights).dropJunkLessons(),
+            lessons = settleDates(applyGradeWeights(result, trailingPairs)).dropJunkLessons(),
             updatedAt = System.currentTimeMillis()
         )
     }
@@ -334,7 +338,11 @@ object JournalParser {
                 .firstOrNull { it.isNotBlank() && it.lowercase() != "вес оценки" }
                 .orEmpty()
 
+            // Хвост строки может начинаться с оценки/веса, а не с предмета.
+            // Не даём цифре стать названием урока.
             if (number !in 1..20 || subject.isBlank()) continue
+            if (gradeLine.matches(subject) || bareIndexLine.matches(subject)) continue
+            if (!looksLikeSubject(subject)) continue
             lessons.add(
                 Lesson(
                     index = number,
@@ -352,39 +360,49 @@ object JournalParser {
     }
 
     /**
-     * Убирает из текста тройки «оценка / индекс / вес оценки».
+     * Убирает хвостовой блок «оценка / индекс / вес оценки».
      *
-     * Это метаданные оценок, а не отдельные оценки урока. Если оставить их
-     * в тексте, блок-разбор приклеит весь низ экрана к последнему уроку.
+     * Внизу экрана журнал показывает веса отдельным списком. Привязки к уроку
+     * у этого списка нет, поэтому в уроки его пускать нельзя. Убираем только
+     * непрерывный хвост из таких троек: тройки внутри карточек выше остаются
+     * на своих местах.
      */
-    private fun List<String>.withoutGradeWeights(): List<String> {
-        if (size < 3) return this
-        // Тройки внутри карточки урока (до следующей метки) — это оценка
-        // этого урока, её трогать нельзя. А вот блок после ПОСЛЕДНЕГО урока —
-        // общий список весов, его в текст уроков не пускаем.
-        val lastLesson = indexOfLast { findMarker(it) != null || findDotMarker(it) != null }
-        if (lastLesson < 0) return this
-
-        val drop = BooleanArray(size)
-        var i = lastLesson + 1
-        while (i <= size - 3) {
-            if (drop[i]) {
-                i++
-                continue
-            }
+    private fun List<String>.withoutTrailingWeightTriples(): List<String> {
+        var end = size
+        var i = size - 3
+        while (i >= 0) {
             val value = gradeLine.matchEntire(this[i])?.groupValues?.get(1)?.trim()
             val index = bareIndexLine.matchEntire(this[i + 1])?.groupValues?.get(1)
             val marker = this[i + 2].contains("вес оценки", ignoreCase = true)
             if (value != null && index != null && marker) {
-                drop[i] = true
-                drop[i + 1] = true
-                drop[i + 2] = true
-                i += 3
+                end = i
+                i -= 3
             } else {
-                i++
+                break
             }
         }
-        return filterIndexed { index, _ -> !drop[index] }
+        return if (end == size) this else subList(0, end)
+    }
+
+    /**
+     * Пары «оценка → индекс» из хвостового блока весов. Собираем их отдельно,
+     * чтобы потом раздать только однозначным оценкам, а не всему экрану.
+     */
+    private fun List<String>.trailingWeightPairs(): List<Pair<String, String>> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        var i = size - 3
+        while (i >= 0) {
+            val value = gradeLine.matchEntire(this[i])?.groupValues?.get(1)?.trim()
+            val index = bareIndexLine.matchEntire(this[i + 1])?.groupValues?.get(1)
+            val marker = this[i + 2].contains("вес оценки", ignoreCase = true)
+            if (value != null && index != null && marker) {
+                pairs.add(0, value to index)
+                i -= 3
+            } else {
+                break
+            }
+        }
+        return pairs
     }
 
     /**
@@ -425,7 +443,16 @@ object JournalParser {
         if (fromBlocks.isEmpty()) return compact
 
         return compact.map { lesson ->
-            val source = fromBlocks.firstOrNull { sameGradeSlot(lesson, it) } ?: return@map lesson
+            val matches = fromBlocks.filter { sameGradeSlot(lesson, it) }
+            if (matches.isEmpty()) return@map lesson
+            // Одна и та же строка урока встречается и в компактном виде, и
+            // карточкой. Если в карточке рядом с оценкой есть индекс, он важнее
+            // строки без индекса, поэтому берём лучший из совпавших блоков,
+            // а не первый попавшийся.
+            val source = matches.firstOrNull {
+                !hasGradeIndex(lesson.grade) && hasGradeIndex(it.grade) &&
+                    sameGradeValues(lesson.grade, it.grade)
+            } ?: matches.first()
             when {
                 lesson.grade.isBlank() -> lesson.copy(grade = source.grade)
                 // В карточке индекс часто лежит рядом с оценкой, а в компактной
@@ -439,10 +466,21 @@ object JournalParser {
 
     /** Один и тот же урок в компактной строке и в блоке-карточке. */
     private fun sameGradeSlot(a: Lesson, b: Lesson): Boolean {
-        // Время — самый надёжный признак: номера могут повторяться.
-        if (a.start.isNotBlank() && b.start.isNotBlank()) return a.start == b.start
-        if (a.index != b.index) return false
-        if (a.subject.isNotBlank() && b.subject.isNotBlank()) return looksSame(a.subject, b.subject)
+        val aTimed = a.start.isNotBlank() && a.end.isNotBlank()
+        val bTimed = b.start.isNotBlank() && b.end.isNotBlank()
+        if (aTimed && bTimed) {
+            if (a.start != b.start || a.end != b.end) return false
+            // Времени недостаточно: при замене/переносе на том же слоте может
+            // стоять другой предмет. Оценку от него брать нельзя.
+            if (a.subject.isNotBlank() && b.subject.isNotBlank()) {
+                return looksSame(a.subject, b.subject)
+            }
+            return true
+        }
+        if (a.index <= 0 || a.index != b.index) return false
+        if (a.subject.isNotBlank() && b.subject.isNotBlank()) {
+            return looksSame(a.subject, b.subject)
+        }
         return true
     }
 
@@ -459,50 +497,42 @@ object JournalParser {
     }
 
     /**
-     * В конце экрана журнал отдаёт оценки с их «весом» отдельным блоком:
-     * «5», «1», «вес оценки», «5», «2», «вес оценки».
+     * Индексы («вес оценки») из хвостового блока.
      *
-     * Веса раздаются ПО ПОРЯДКУ всем оценкам экрана: при двух одинаковых
-     * «5» первая получает первый вес, вторая — второй. Лишние веса не
-     * превращаются в дополнительные оценки и игнорируются.
+     * Привязку применяем только к однозначным случаям: значение встречается
+     * ровно у одной оценки экрана и ровно у одной пары весов. Если на экране
+     * две «5» и веса 5/1, 5/2 — непонятно, какая пара чья, поэтому не трогаем
+     * оценки вообще. Лучше «5» без индекса, чем чужая «5 (2)».
      */
-    private fun applyGradeWeights(lessons: List<Lesson>, lines: List<String>): List<Lesson> {
-        val pairs = mutableListOf<Pair<String, String>>()
-        for (i in lines.indices) {
-            val value = gradeLine.matchEntire(lines[i])?.groupValues?.get(1)?.trim() ?: continue
-            val index = lines.getOrNull(i + 1)?.let { bareIndexLine.matchEntire(it)?.groupValues?.get(1) }
-            val marker = lines.getOrNull(i + 2)?.contains("вес оценки", ignoreCase = true) == true
-            if (index != null && marker) pairs.add(value to index)
-        }
-        if (pairs.isEmpty()) return lessons
+    private fun applyGradeWeights(
+        lessons: List<Lesson>,
+        pairs: List<Pair<String, String>>
+    ): List<Lesson> {
+        if (pairs.isEmpty() || lessons.isEmpty()) return lessons
 
-        // Каждая оценка экрана по порядку: (позиция урока, значение, позиция
-        // оценки внутри урока, уже известный индекс). Позиция урока, а не его
-        // номер: номера могут повторяться при склейке из разных узлов.
         data class Spot(
             val lessonPos: Int,
             val value: String,
             val gradePos: Int,
             val existingIndex: String?
         )
+
         val spots = mutableListOf<Spot>()
         lessons.forEachIndexed { lessonPos, lesson ->
             lesson.grade.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                .forEachIndexed { pos, part ->
-                    val raw = part.substringBefore('(').trim()
+                .forEachIndexed { gradePos, part ->
+                    val value = part.substringBefore('(').trim()
                     val index = Regex("""\(\s*([1-3])\s*\)""")
                         .find(part)?.groupValues?.getOrNull(1)
-                    if (raw.isNotEmpty()) spots.add(Spot(lessonPos, raw, pos, index))
+                    if (value.isNotEmpty()) spots.add(Spot(lessonPos, value, gradePos, index))
                 }
         }
         if (spots.isEmpty()) return lessons
 
-        // Очередь весов сохраняет порядок экрана. Уже проставленный индекс
-        // забирает СВОЙ вес (5 (2) -> 5/2), а не первый попавшийся: иначе
-        // соседняя оценка получала чужой индекс, и «2» превращалась в «1».
         val remaining = pairs.toMutableList()
-        val assigned = mutableMapOf<Pair<Int, Int>, String>() // (позиция урока, позиция оценки) -> индекс
+        val assigned = mutableMapOf<Pair<Int, Int>, String>()
 
+        // Явно указанный в строке урока индекс забирает свою пару.
         spots.filter { it.existingIndex != null }.forEach { spot ->
             val at = remaining.indexOfFirst {
                 it.first == spot.value && it.second == spot.existingIndex
@@ -510,53 +540,30 @@ object JournalParser {
             if (at >= 0) remaining.removeAt(at)
         }
 
-        // Оставшиеся оценки получают оставшиеся веса этого значения по порядку.
-        spots.filter { it.existingIndex == null }.forEach { spot ->
-            val at = remaining.indexOfFirst { it.first == spot.value }
-            if (at >= 0) {
-                assigned[spot.lessonPos to spot.gradePos] = remaining.removeAt(at).second
+        // Остальные индексы — только когда значение однозначно.
+        spots.filter { it.existingIndex == null }
+            .groupBy { it.value }
+            .forEach { (value, sameValueSpots) ->
+                val sameValuePairs = remaining.filter { it.first == value }
+                if (sameValueSpots.size == 1 && sameValuePairs.size == 1) {
+                    val spot = sameValueSpots.single()
+                    val pair = sameValuePairs.single()
+                    assigned[spot.lessonPos to spot.gradePos] = pair.second
+                    remaining.remove(pair)
+                }
             }
-        }
         if (assigned.isEmpty()) return lessons
 
-        return lessons.mapIndexed { lessonPos, lesson ->
+        return lessons.mapIndexed outer@{ lessonPos, lesson ->
             val parts = lesson.grade.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.isEmpty()) return@mapIndexed lesson
-            val rebuilt = parts.mapIndexed inner@{ pos, part ->
-                val index = assigned[lessonPos to pos] ?: return@inner part
-                val raw = part.substringBefore('(').trim()
-                if (part.contains('(')) part else "$raw ($index)"
+            if (parts.isEmpty()) return@outer lesson
+            val rebuilt = parts.mapIndexed inner@{ gradePos, part ->
+                val index = assigned[lessonPos to gradePos] ?: return@inner part
+                val value = part.substringBefore('(').trim()
+                if (part.contains('(')) part else "$value ($index)"
             }
             lesson.copy(grade = rebuilt.joinToString(", "))
         }
-    }
-
-    /** Оценки («5», «4 (2)», …), найденные в блоке без урока. */
-    private fun orphanGrades(block: List<String>): List<String> {
-        val values = mutableListOf<String>()
-        for (line in block) {
-            gradeLine.matchEntire(line)?.let { m ->
-                val value = m.groupValues[1].trim()
-                val index = m.groupValues.getOrNull(2).orEmpty().trim()
-                if (value.isNotEmpty()) {
-                    values.add(if (index.isEmpty()) value else "$value ($index)")
-                }
-                return@let
-            }
-            // Индекс отдельной строкой приклеиваем к предыдущей оценке блока.
-            val bare = bareIndexLine.matchEntire(line)?.groupValues?.getOrNull(1)
-            if (bare != null && values.isNotEmpty() && !values.last().contains('(')) {
-                values[values.lastIndex] = "${values.last() } ($bare)"
-            }
-        }
-        return values
-    }
-
-    /** Слияние уже имеющихся оценок с найденными, без повторов. */
-    private fun mergeGradeText(existing: String, extra: List<String>): String {
-        val parts = existing.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-        extra.forEach { if (!parts.contains(it)) parts.add(it) }
-        return parts.joinToString(", ")
     }
 
     /**
@@ -630,8 +637,33 @@ object JournalParser {
         return blocks
     }
 
+    /**
+     * Тройка «5 / 2 / вес оценки» внутри карточки урока означает «оценка 5,
+     * вес 2». Сворачиваем её в одну строку «5 (2)», чтобы индекс не мог
+     * превратиться в отдельную оценку и не уехать на соседний урок.
+     */
+    private fun normalizeWeightTriples(block: List<String>): List<String> {
+        val out = ArrayList<String>(block.size)
+        var i = 0
+        while (i < block.size) {
+            val value = gradeLine.matchEntire(block[i])?.groupValues?.get(1)?.trim()
+            val index = block.getOrNull(i + 1)
+                ?.let { bareIndexLine.matchEntire(it)?.groupValues?.getOrNull(1) }
+            val marker = block.getOrNull(i + 2)?.contains("вес оценки", ignoreCase = true) == true
+            if (value != null && index != null && marker) {
+                out.add("$value ($index)")
+                i += 3
+            } else {
+                out.add(block[i])
+                i++
+            }
+        }
+        return out
+    }
+
     /** ФАЗА 2 и 3 — вытащить поля из блока и собрать урок. */
-    private fun parseBlock(block: List<String>): Lesson? {
+    private fun parseBlock(rawBlock: List<String>): Lesson? {
+        val block = normalizeWeightTriples(rawBlock)
         val m = RowBuilder()
 
         // Метка: номер урока + возможное название прямо в строке ярлыка.
@@ -1123,6 +1155,14 @@ object JournalParser {
                     existing.homework.contains(lesson.homework) -> existing.homework
                     lesson.homework.contains(existing.homework) -> lesson.homework
                     else -> joinTextKeepingHomework(existing.homework, lesson.homework)
+                },
+                // Оценку не теряем при склейке дублей, но и не смешиваем
+                // разные значения: если они противоречат, оставляем уже
+                // известное, а не переносим чужое.
+                grade = when {
+                    existing.grade.isBlank() -> lesson.grade
+                    lesson.grade.isBlank() -> existing.grade
+                    else -> existing.grade
                 }
             )
         }
@@ -1280,14 +1320,31 @@ object SchoolMerger {
         )
     }
 
-    /** Один и тот же урок: совпало время, либо совпал предмет при пустом времени. */
+    /**
+     * Один и тот же урок.
+     *
+     * Одного времени мало: на том же слоте после замены может стоять другой
+     * предмет. Если предметы известны и различаются — это разные уроки, и
+     * оценку от старого нельзя переносить на новый.
+     */
     private fun sameSlot(a: Lesson, b: Lesson): Boolean {
-        if (a.start.isNotBlank() && a.start == b.start) return true
-        val x = a.subject.trim().lowercase()
-        val y = b.subject.trim().lowercase()
-        if (x.isEmpty() || y.isEmpty()) return false
-        if (a.start.isBlank() && b.start.isBlank()) return x == y
-        return false
+        val aTimed = a.start.isNotBlank()
+        val bTimed = b.start.isNotBlank()
+        val subjectMatches =
+            a.subject.isNotBlank() && b.subject.isNotBlank() && sameSubject(a.subject, b.subject)
+
+        if (aTimed && bTimed) {
+            if (a.start != b.start) return false
+            if (a.end.isNotBlank() && b.end.isNotBlank() && a.end != b.end) return false
+            if (a.subject.isNotBlank() && b.subject.isNotBlank()) return subjectMatches
+            return true
+        }
+        if (!aTimed && !bTimed) {
+            if (a.index > 0 && b.index > 0 && a.index != b.index) return false
+            return subjectMatches
+        }
+        // Один урок с временем, другой без: сопоставляем только по предмету.
+        return subjectMatches
     }
 
     /**

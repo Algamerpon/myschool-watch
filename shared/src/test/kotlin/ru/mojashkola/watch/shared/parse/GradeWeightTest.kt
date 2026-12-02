@@ -13,7 +13,10 @@ class GradeWeightTest {
     private fun dump(lessons: String, weights: String) = (lessons.trimIndent() + "\n" + weights.trimIndent())
 
     @Test
-    fun `две одинаковые оценки получают индексы 1 и 2`() {
+    fun `две одинаковые оценки не получают чужие индексы`() {
+        // Две «5» и два веса 5/1, 5/2: какая пара к какому уроку — неизвестно.
+        // Раньше веса раздавались по порядку, и оценки менялись индексами.
+        // Теперь неоднозначная привязка не применяется вообще.
         val text = dump(
             """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки, Домашнее задание, № 5
@@ -31,12 +34,12 @@ class GradeWeightTest {
 
         val day = JournalParser.parseScreen(text, "2026-12-01")
 
-        assertEquals("5 (1)", day.lessons.first { it.index == 1 }.grade)
-        assertEquals("5 (2)", day.lessons.first { it.index == 2 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 1 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 2 }.grade)
     }
 
     @Test
-    fun `второй вес не превращается в первый`() {
+    fun `веса без привязки не меняют оценки`() {
         val text = dump(
             """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки
@@ -59,7 +62,32 @@ class GradeWeightTest {
     }
 
     @Test
-    fun `одна оценка и один вес`() {
+    fun `порядок весов в хвостовом блоке не переставляет оценки`() {
+        // Веса в конце экрана идут в обратном порядке. Значение оценки должно
+        // остаться на своём уроке, а индекс привязаться к оценке по значению.
+        val text = dump(
+            """
+            1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки
+            2 урок, 08:50 – 09:30, каб. 207, Физика, 4, вес оценки
+            """,
+            """
+            4
+            1
+            вес оценки
+            5
+            2
+            вес оценки
+            """
+        )
+
+        val day = JournalParser.parseScreen(text, "2026-12-01")
+
+        assertEquals("5 (2)", day.lessons.first { it.index == 1 }.grade)
+        assertEquals("4 (1)", day.lessons.first { it.index == 2 }.grade)
+    }
+
+    @Test
+    fun `одна оценка и хвостовой вес`() {
         val text = dump(
             """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки
@@ -76,7 +104,7 @@ class GradeWeightTest {
     }
 
     @Test
-    fun `оценка отдельной строкой тоже получает свой вес`() {
+    fun `оценка отдельной строкой не получает чужой вес`() {
         val text = dump(
             """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра
@@ -95,8 +123,8 @@ class GradeWeightTest {
 
         val day = JournalParser.parseScreen(text, "2026-12-01")
 
-        assertEquals("5 (1)", day.lessons.first { it.index == 1 }.grade)
-        assertEquals("5 (2)", day.lessons.first { it.index == 2 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 1 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 2 }.grade)
     }
 
     @Test
@@ -134,9 +162,9 @@ class GradeWeightTest {
     }
 
     @Test
-    fun `индекс из карточки важнее общего блока весов`() {
-        // В карточке урока уже стоит правильный индекс 2, а общий блок весов
-        // начинается с 5/1. Раньше карточка игнорировалась и получалось 5 (1).
+    fun `хвостовой блок весов не приклеивается к последнему уроку`() {
+        // Карточка последнего урока и общий блок весов идут подряд. Общий блок
+        // не должен ни стать отдельной оценкой, ни подменить оценку карточки.
         val text = """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки
             1 урок
@@ -153,7 +181,7 @@ class GradeWeightTest {
 
         val lesson = JournalParser.parseScreen(text, "2026-12-01").lessons.single()
 
-        assertEquals("5 (2)", lesson.grade)
+        assertEquals("5", lesson.grade)
     }
 
     @Test
@@ -186,11 +214,11 @@ class GradeWeightTest {
         val day = JournalParser.parseScreen(text, "2026-12-01")
 
         assertEquals("5 (2)", day.lessons.first { it.index == 1 }.grade)
-        assertEquals("5 (1)", day.lessons.first { it.index == 2 }.grade)
+        assertEquals("5", day.lessons.first { it.index == 2 }.grade)
     }
 
     @Test
-    fun `уже проставленный индекс забирает свой вес, а не первый`() {
+    fun `явный индекс урока не переезжает на соседний урок`() {
         val text = """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5 (2), вес оценки
             2 урок, 08:50 – 09:30, каб. 207, Физика, 5, вес оценки
@@ -209,7 +237,7 @@ class GradeWeightTest {
     }
 
     @Test
-    fun `весов больше, чем оценок — лишние не ломают разбор`() {
+    fun `весов больше, чем оценок — оценки не меняются`() {
         val text = dump(
             """
             1 урок, 08:00 – 08:40, каб. 308, Алгебра, 5, вес оценки
@@ -226,7 +254,7 @@ class GradeWeightTest {
 
         val day = JournalParser.parseScreen(text, "2026-12-01")
         assertEquals(1, day.lessons.size)
-        assertEquals("5 (1)", day.lessons.single().grade)
+        assertEquals("5", day.lessons.single().grade)
         assertTrue(day.lessons.single().homework.isBlank())
     }
 }
