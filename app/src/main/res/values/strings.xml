@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Моя школа: часы</string>
+    <string name="app_name">Моя Школа:Телефон</string>
     <string name="acc_label">Расписание из «Моей школы»</string>
     <string name="notif_label">Уведомления «Моей школы»</string>
     <string name="acc_desc">Читает расписание и домашние задания с экрана «Моей школы» и передаёт их на часы. Данные остаются на устройстве.</string>

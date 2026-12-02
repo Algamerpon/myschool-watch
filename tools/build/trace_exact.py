@@ -1,10 +1,18 @@
 """Точная трассировка: читает дамп и логику напрямую из Kotlin-файлов,
 а не из ручной копии, чтобы больше не гадать."""
+import os
 import re
 import sys
 
-KT = r"C:\Users\Algam\Documents\deepseek-harness\default-workspace\myschool-watch\shared\src\main\kotlin\ru\mojashkola\watch\shared\parse\JournalParser.kt"
-TEST = r"C:\Users\Algam\Documents\deepseek-harness\default-workspace\myschool-watch\shared\src\test\kotlin\ru\mojashkola\watch\shared\parse\JournalParserTest.kt"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+KT = os.path.join(
+    ROOT, "shared", "src", "main", "kotlin", "ru", "mojashkola",
+    "watch", "shared", "parse", "JournalParser.kt"
+)
+TEST = os.path.join(
+    ROOT, "shared", "src", "test", "kotlin", "ru", "mojashkola",
+    "watch", "shared", "parse", "JournalParserTest.kt"
+)
 
 
 def kotlin_regexes():

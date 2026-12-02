@@ -10,7 +10,8 @@ import shutil
 import subprocess
 import sys
 import time
-WORKSPACE_PROJECT = r"C:\Users\Algam\Documents\deepseek-harness\default-workspace\myschool-watch"
+# Корень проекта — на два уровня выше tools/build, без личных путей.
+WORKSPACE_PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV = os.path.join(os.environ["TEMP"], "myschool-build")
 BUILD = os.path.join(ENV, "build")
 SDK = os.path.join(ENV, "sdk")
@@ -118,21 +119,26 @@ APK_SOURCES = {
     "app-debug.apk": os.path.join(COPY, "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
     "wear-debug.apk": os.path.join(COPY, "wear", "build", "outputs", "apk", "debug", "wear-debug.apk"),
 }
+RELEASE_APK_SOURCES = {
+    "app-release.apk": os.path.join(COPY, "app", "build", "outputs", "apk", "release", "app-release.apk"),
+    "wear-release.apk": os.path.join(COPY, "wear", "build", "outputs", "apk", "release", "wear-release.apk"),
+}
 OUT = os.path.join(ENV, "out")
 
 
-def collect_apks():
+def collect_apks(sources=None):
     """Копирует готовые APK в ENV/out — эта папка не пересоздаётся при синхронизации."""
+    sources = sources or APK_SOURCES
     os.makedirs(OUT, exist_ok=True)
     found = []
-    for name, src in APK_SOURCES.items():
+    for name, src in sources.items():
         if os.path.exists(src):
             dst = os.path.join(OUT, name)
             shutil.copy2(src, dst)
             found.append((dst, os.path.getsize(dst)))
     for path, size in found:
         print(f"APK: {path}  ({size/(1<<20):.1f} MB)", flush=True)
-    missing = [n for n in APK_SOURCES if n not in {os.path.basename(p) for p, _ in found}]
+    missing = [n for n in sources if n not in {os.path.basename(p) for p, _ in found}]
     for name in missing:
         print(f"ВНИМАНИЕ: {name} не найден — задача упала, старый файл в out/ не обновлён", flush=True)
     return found
@@ -155,6 +161,14 @@ if __name__ == "__main__":
                         timeout=3600)
         if rc == 0:
             collect_apks()
+        sys.exit(rc)
+    if mode == "release":
+        sync_sources()
+        write_local_properties()
+        rc = run_gradle([":shared:testDebugUnitTest", ":app:assembleRelease", ":wear:assembleRelease"],
+                        timeout=3600)
+        if rc == 0:
+            collect_apks(RELEASE_APK_SOURCES)
         sys.exit(rc)
     print("неизвестный режим:", mode)
     sys.exit(2)

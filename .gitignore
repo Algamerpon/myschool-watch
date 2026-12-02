@@ -12,3 +12,5 @@ local.properties
 *.aab
 # скриншоты часов с реальным расписанием
 wear_shot*.png
+# временное превью иконок
+icon-preview.png

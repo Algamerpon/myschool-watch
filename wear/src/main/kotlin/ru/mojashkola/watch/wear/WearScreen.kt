@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
@@ -79,7 +80,8 @@ import kotlin.math.sqrt
  * Экран часов.
  *
  * Два экрана: расписание (уроки + вход в настройки в конце списка) и сами настройки.
- * Круглый экран (Galaxy Watch) получает узкие отступы, прямоугольный — обычные.
+ * Круглый экран (Galaxy Watch, Pixel Watch) получает большие вертикальные поля,
+ * квадратный (TicWatch, Oppo Watch) — плотные: на нём помещается больше уроков.
  *
  * Прокрутка безелем реализована через [onRotaryScrollEvent]: события поворота
  * безеля приходят в сфокусированный элемент, поэтому список получает фокус при
@@ -119,6 +121,12 @@ fun WearScreen(
     onRefresh: () -> Unit
 ) {
     val palette = paletteFor(settings)
+    // Форма экрана: автоопределение системы или выбор в настройках часов.
+    val round = when (settings.displayShape) {
+        WatchSettings.DisplayShape.AUTO -> isRound
+        WatchSettings.DisplayShape.ROUND -> true
+        WatchSettings.DisplayShape.SQUARE -> false
+    }
     var pageName by rememberSaveable { mutableStateOf(Page.SCHEDULE.name) }
     val page = Page.valueOf(pageName)
 
@@ -130,7 +138,7 @@ fun WearScreen(
         Page.SCHEDULE -> ScheduleScreen(
             data = data,
             savedAt = savedAt,
-            isRound = isRound,
+            isRound = round,
             palette = palette,
             settings = settings,
             onRefresh = onRefresh,
@@ -139,7 +147,8 @@ fun WearScreen(
 
         Page.SETTINGS -> SettingsScreen(
             palette = palette,
-            isRound = isRound,
+            isRound = round,
+            detectedRound = isRound,
             settings = settings,
             savedAt = savedAt,
             onSettingsChange = onSettingsChange,
@@ -159,7 +168,7 @@ fun WearScreen(
                 title = colorTitle(target),
                 initial = palette.colorOf(target),
                 palette = palette,
-                isRound = isRound,
+                isRound = round,
                 haptics = settings.bezelHaptics,
                 onApply = { argb ->
                     onSettingsChange(settings.withColor(target, argb))
@@ -198,10 +207,10 @@ private fun ScheduleScreen(
             modifier = Modifier.fillMaxSize().then(rotary),
             state = listState,
             contentPadding = PaddingValues(
-                horizontal = if (isRound) 12.dp else 8.dp,
-                vertical = if (isRound) 26.dp else 16.dp
+                horizontal = if (isRound) 12.dp else 10.dp,
+                vertical = if (isRound) 26.dp else 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isRound) 6.dp else 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             item {
@@ -492,6 +501,7 @@ private fun RefreshPill(palette: WatchPalette, savedAt: Long, onClick: () -> Uni
 private fun SettingsScreen(
     palette: WatchPalette,
     isRound: Boolean,
+    detectedRound: Boolean,
     settings: WatchSettings.Settings,
     savedAt: Long,
     onSettingsChange: (WatchSettings.Settings) -> Unit,
@@ -509,10 +519,10 @@ private fun SettingsScreen(
             modifier = Modifier.fillMaxSize().then(rotary),
             state = listState,
             contentPadding = PaddingValues(
-                horizontal = if (isRound) 12.dp else 8.dp,
-                vertical = if (isRound) 24.dp else 16.dp
+                horizontal = if (isRound) 12.dp else 10.dp,
+                vertical = if (isRound) 24.dp else 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isRound) 6.dp else 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             item {
@@ -560,17 +570,53 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ThemeOption(
+                    SegmentOption(
                         text = "Тёмная",
                         selected = settings.theme == WatchSettings.Theme.DARK,
                         palette = palette
                     ) { onSettingsChange(settings.copy(theme = WatchSettings.Theme.DARK)) }
-                    ThemeOption(
+                    SegmentOption(
                         text = "Светлая",
                         selected = settings.theme == WatchSettings.Theme.LIGHT,
                         palette = palette
                     ) { onSettingsChange(settings.copy(theme = WatchSettings.Theme.LIGHT)) }
                 }
+            }
+
+            // Форма экрана: автоопределение система делает сама, но на части
+            // моделей оно ошибается — тогда форму можно задать вручную.
+            item { SectionLabel(text = "ЭКРАН", palette = palette) }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SegmentOption(
+                        text = "Авто",
+                        selected = settings.displayShape == WatchSettings.DisplayShape.AUTO,
+                        palette = palette,
+                        fontSize = 10.sp
+                    ) { onSettingsChange(settings.copy(displayShape = WatchSettings.DisplayShape.AUTO)) }
+                    SegmentOption(
+                        text = "Круг",
+                        selected = settings.displayShape == WatchSettings.DisplayShape.ROUND,
+                        palette = palette,
+                        fontSize = 10.sp
+                    ) { onSettingsChange(settings.copy(displayShape = WatchSettings.DisplayShape.ROUND)) }
+                    SegmentOption(
+                        text = "Квадрат",
+                        selected = settings.displayShape == WatchSettings.DisplayShape.SQUARE,
+                        palette = palette,
+                        fontSize = 10.sp
+                    ) { onSettingsChange(settings.copy(displayShape = WatchSettings.DisplayShape.SQUARE)) }
+                }
+            }
+            item {
+                Text(
+                    text = "Определён ${if (detectedRound) "круглый" else "квадратный"} экран",
+                    color = palette.secondary,
+                    fontSize = 8.5.sp
+                )
             }
 
             item { SectionLabel(text = "НА ЭКРАНЕ", palette = palette) }
@@ -663,7 +709,7 @@ private fun SettingsScreen(
 
             item {
                 Text(
-                    text = "Версия 0.4.2 · Моя школа",
+                    text = "Версия 1.0.0 · Моя Школа:Часы",
                     color = palette.secondary,
                     fontSize = 8.5.sp
                 )
@@ -685,10 +731,11 @@ private fun SectionLabel(text: String, palette: WatchPalette) {
 }
 
 @Composable
-private fun RowScope.ThemeOption(
+private fun RowScope.SegmentOption(
     text: String,
     selected: Boolean,
     palette: WatchPalette,
+    fontSize: TextUnit = 11.sp,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(50)
@@ -705,7 +752,7 @@ private fun RowScope.ThemeOption(
         Text(
             text = text,
             color = if (selected) palette.accent else palette.secondary,
-            fontSize = 11.sp,
+            fontSize = fontSize,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -853,10 +900,10 @@ private fun ColorPickerScreen(
             modifier = Modifier.fillMaxSize().then(rotary),
             state = listState,
             contentPadding = PaddingValues(
-                horizontal = if (isRound) 12.dp else 8.dp,
-                vertical = if (isRound) 24.dp else 16.dp
+                horizontal = if (isRound) 12.dp else 10.dp,
+                vertical = if (isRound) 24.dp else 12.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isRound) 6.dp else 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             item {
@@ -884,7 +931,7 @@ private fun ColorPickerScreen(
                     hue = hue,
                     saturation = saturation,
                     brightness = brightness,
-                    modifier = Modifier.size(if (isRound) 132.dp else 124.dp)
+                    modifier = Modifier.size(if (isRound) 132.dp else 116.dp)
                 ) { h, s ->
                     hue = h
                     saturation = s

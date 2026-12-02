@@ -656,7 +656,7 @@ private fun SettingsPage(
 
         item {
             Text(
-                "Версия 0.2.0 · Моя школа",
+                "Версия 1.0.0 · Моя Школа:Телефон",
                 modifier = Modifier.padding(top = 8.dp),
                 color = palette.secondary,
                 fontSize = 10.sp

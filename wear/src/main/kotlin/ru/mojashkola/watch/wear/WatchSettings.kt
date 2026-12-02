@@ -19,12 +19,22 @@ object WatchSettings {
     /** Что именно перекрашиваем. */
     enum class ColorTarget { ACCENT, GRADE, HOMEWORK, NUMBER }
 
+    /**
+     * Форма экрана.
+     *
+     * AUTO — как определила система (`Configuration.isScreenRound`).
+     * ROUND/SQUARE — принудительно, если автоопределение на конкретных часах
+     * врёт или интерфейс удобнее видеть другим.
+     */
+    enum class DisplayShape { AUTO, ROUND, SQUARE }
+
     data class Settings(
         val theme: Theme = Theme.DARK,
         val showHomework: Boolean = true,
         val showGrades: Boolean = true,
         val showRoom: Boolean = true,
         val bezelHaptics: Boolean = true,
+        val displayShape: DisplayShape = DisplayShape.AUTO,
         /** Приходили ли события вращения рамки: значит, безель на часах есть. */
         val bezelSeen: Boolean = false,
         /** null — цвет берётся из темы. */
@@ -55,6 +65,7 @@ object WatchSettings {
     private const val KEY_ROOM = "show_room"
     private const val KEY_HAPTICS = "bezel_haptics"
     private const val KEY_BEZEL_SEEN = "bezel_seen"
+    private const val KEY_DISPLAY_SHAPE = "display_shape"
     private const val KEY_ACCENT_COLOR = "accent_color"
     private const val KEY_GRADE_COLOR = "grade_color"
     private const val KEY_HOMEWORK_COLOR = "homework_color"
@@ -82,6 +93,9 @@ object WatchSettings {
                 showRoom = prefs.getBoolean(KEY_ROOM, true),
                 bezelHaptics = prefs.getBoolean(KEY_HAPTICS, true),
                 bezelSeen = prefs.getBoolean(KEY_BEZEL_SEEN, deviceHasBezelByModel()),
+                displayShape = runCatching {
+                    DisplayShape.valueOf(prefs.getString(KEY_DISPLAY_SHAPE, null) ?: "")
+                }.getOrDefault(DisplayShape.AUTO),
                 // 0 — «свой цвет не выбран», берём оттенок из темы.
                 accentColor = prefs.getInt(KEY_ACCENT_COLOR, 0).takeIf { it != 0 },
                 gradeColor = prefs.getInt(KEY_GRADE_COLOR, 0).takeIf { it != 0 },
@@ -133,6 +147,7 @@ object WatchSettings {
             .putBoolean(KEY_ROOM, settings.showRoom)
             .putBoolean(KEY_HAPTICS, settings.bezelHaptics)
             .putBoolean(KEY_BEZEL_SEEN, settings.bezelSeen)
+            .putString(KEY_DISPLAY_SHAPE, settings.displayShape.name)
             .putInt(KEY_ACCENT_COLOR, settings.accentColor ?: 0)
             .putInt(KEY_GRADE_COLOR, settings.gradeColor ?: 0)
             .putInt(KEY_HOMEWORK_COLOR, settings.homeworkColor ?: 0)

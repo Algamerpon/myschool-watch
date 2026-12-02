@@ -4,9 +4,14 @@
 Без посимвольной сборки нового текста файла в модели.
 """
 import io
+import os
 import sys
 
-PATH = r"C:\Users\Algam\Documents\deepseek-harness\default-workspace\myschool-watch\shared\src\main\kotlin\ru\mojashkola\watch\shared\parse\JournalParser.kt"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PATH = os.path.join(
+    ROOT, "shared", "src", "main", "kotlin", "ru", "mojashkola",
+    "watch", "shared", "parse", "JournalParser.kt"
+)
 
 NEW = '''    /**
      * Разбирает текст экрана СВЕРХУ ВНИЗ.

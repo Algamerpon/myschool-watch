@@ -11,12 +11,15 @@ android {
         applicationId = "ru.mojashkola.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 7
+        versionName = "1.0.0"
     }
 
     buildTypes {
         release {
+            // Для личных сборок и GitHub-релиза подписываем debug-ключом.
+            // Для магазина замените на собственный keystore.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
