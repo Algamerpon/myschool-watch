@@ -18,8 +18,10 @@ object SchoolStore {
     // смешать расписания разных дней. Старый кэш не используем — данные
     // заново прочитаются с экрана «Моей школы».
     private const val PREFS = "school_store_v2"
+    private const val LEGACY_PREFS = "school_store_v1"
     private const val KEY_DATA = "data"
     private const val KEY_LAST_SYNC = "last_sync"
+    private const val KEY_MIGRATED = "migrated_from_v1"
 
     private val _data = MutableStateFlow(SchoolData())
     val data: StateFlow<SchoolData> = _data.asStateFlow()
@@ -37,8 +39,26 @@ object SchoolStore {
             val prefs = prefs(context)
             _data.value = SchoolJson.decode(prefs.getString(KEY_DATA, null)) ?: SchoolData()
             _lastSyncAt.value = prefs.getLong(KEY_LAST_SYNC, 0L)
+            if (!prefs.getBoolean(KEY_MIGRATED, false)) {
+                migrateFromLegacy(context.applicationContext, prefs)
+            }
             initialised = true
         }
+    }
+
+    /**
+     * Переход со старого хранилища.
+     *
+     * В v1 могли лежать оценки не на своих уроках. Новый кэш пуст, но часы
+     * ещё помнят старые данные — отправляем им актуальное состояние (обычно
+     * пустое), чтобы чужие оценки исчезли сразу, а не после открытия дневника.
+     */
+    private fun migrateFromLegacy(app: Context, prefs: android.content.SharedPreferences) {
+        prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
+        val legacy = app.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (!legacy.contains(KEY_DATA)) return
+        legacy.edit().clear().apply()
+        runCatching { WatchSync.push(app, _data.value) }
     }
 
     fun snapshot(context: Context): SchoolData {
