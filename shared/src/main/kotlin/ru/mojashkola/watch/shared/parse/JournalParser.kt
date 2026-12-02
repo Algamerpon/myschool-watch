@@ -172,6 +172,12 @@ object JournalParser {
     /** Режим «без метки»: «1. Алгебра» — номер с точкой, за которым идёт название. */
     private val numberedSubject = Regex("""(?iu)^\s*(\d{1,2})\s*[.)]\s*(.+)$""")
 
+    /** Метка «5.» или «5)» без названия: номер приходит отдельным узлом дерева. */
+    private val bareNumberMarker = Regex("""(?iu)^\s*(\d{1,2})\s*[.)]\s*$""")
+
+    /** Общая подпись «Урок» — не название предмета. */
+    private val placeholderSubject = Regex("""(?iu)^\s*урок(?:\s*\d{1,2})?\s*$""")
+
     /** Отметка перемены: «перемена», «большая перемена», «перерыв». */
     private val breakMarker = Regex("""(?iu)^(?:[\s\-–—•·]*)(перемена|перерыв|большая\s+перемена|обед|обеденный\s+перерыв)\b""")
 
@@ -190,7 +196,7 @@ object JournalParser {
     private val ignoredLines = setOf(
         "расписание", "дневник", "назад", "сегодня", "завтра", "неделя",
         "понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье",
-        "оценки", "домашнее задание", "задания", "уроки", "меню", "профиль", "настройки",
+        "оценки", "домашнее задание", "задания", "урок", "уроки", "меню", "профиль", "настройки",
         "моя школа", "главная", "уведомления", "сообщения", "перемена", "перерыв"
     )
 
@@ -503,13 +509,23 @@ object JournalParser {
         }
     }
 
-    /** Убирает из результата уроки-инициалы профиля. */
+    /**
+     * Убирает из результата уроки-инициалы профиля и «уроки» без названия.
+     *
+     * «Урок» — это подпись интерфейса, а не предмет. Раньше такой блок собирал
+     * в себя домашку всех карточек ниже, потому что метки «5.» не распознавались.
+     */
     private fun List<Lesson>.dropJunkLessons(): List<Lesson> = filterNot { lesson ->
-        lesson.start.isBlank() &&
-            lesson.room.isBlank() &&
-            lesson.homework.isBlank() &&
-            isInitialsToken(lesson.subject)
+        isPlaceholderSubject(lesson.subject) ||
+            (lesson.start.isBlank() &&
+                lesson.room.isBlank() &&
+                lesson.homework.isBlank() &&
+                isInitialsToken(lesson.subject))
     }
+
+    /** «Урок», «урок 5» — подпись интерфейса, а не название предмета. */
+    private fun isPlaceholderSubject(subject: String): Boolean =
+        placeholderSubject.matches(subject.trim())
 
     /**
      * Разбор компактных строк «N урок, время, каб., предмет, [оценка, вес оценки], [ДЗ, …]».
@@ -817,6 +833,16 @@ object JournalParser {
                 continue
             }
 
+            // «5.» отдельным узлом: номер урока без названия. Блок начинается только
+            // если ниже идёт предмет, время или кабинет — иначе это пункт оценок
+            // или постороннего раздела.
+            val bare = findBareMarker(line)
+            if (bare != null && startsLessonBlock(lines, i)) {
+                blocks.add(mutableListOf(line))
+                head = null
+                continue
+            }
+
             if (hasMarkers) {
                 // Название могло остаться только в ярлыке — блок уже начат меткой.
                 blocks.lastOrNull()?.add(line)
@@ -892,6 +918,12 @@ object JournalParser {
             m.numbered = true
             val clean = extractGrade(rest, m).first
             if (clean.isNotBlank()) m.notes += clean
+        }
+        if (m.number == 0) {
+            findBareMarker(first)?.let { n ->
+                m.number = n
+                m.numbered = true
+            }
         }
         // Метка не найдена — название берём из строки, только если это не дата
         // и не заголовок: иначе «1 декабря» превращался в урок.
@@ -1125,6 +1157,23 @@ object JournalParser {
         val n = m.groupValues[1].toIntOrNull() ?: return null
         if (n !in 1..20) return null
         return n to m.groupValues[2].trim()
+    }
+
+    /** «5.» без названия — номер урока отдельным узлом дерева. */
+    private fun findBareMarker(line: String): Int? {
+        if (isSectionHeader(line)) return null
+        if (lessonCounter.containsMatchIn(line)) return null
+        val m = bareNumberMarker.matchEntire(line) ?: return null
+        val n = m.groupValues[1].toIntOrNull() ?: return null
+        return if (n in 1..20) n else null
+    }
+
+    /** Следующая строка продолжает урок: предмет, время или кабинет. */
+    private fun startsLessonBlock(lines: List<String>, index: Int): Boolean {
+        val next = lines.getOrNull(index + 1) ?: return false
+        return isRealSubject(next) ||
+            timeRange.containsMatchIn(next) ||
+            roomRx.containsMatchIn(next)
     }
 
     /**
@@ -1495,7 +1544,12 @@ object SchoolMerger {
     ): SchoolData {
         if (incoming.lessons.isEmpty()) return current
 
-        val previous = current.days[incoming.date]
+        val previousAll = current.days[incoming.date]
+        // Если дату на экране определить не удалось, другой день приходит под
+        // той же датой, и раньше его уроки прибавлялись к уже прочитанным
+        // («8 + 7 = 15»). Несовпадение нескольких уроков на тех же номерах
+        // означает новый снимок другого дня: он заменяет день целиком.
+        val previous = previousAll?.takeUnless { looksLikeAnotherDay(it, incoming) }
 
         // Index не уникален: при сборке из отдельных узлов несколько уроков
         // получают номер 1. Поэтому склеиваем по СОДЕРЖАНИЮ (время + предмет),
@@ -1519,12 +1573,15 @@ object SchoolMerger {
         }
 
         // Уроки, которых на этом скрине не было, но которые были раньше, сохраняем —
-        // экран может быть прокручен не целиком.
+        // экран может быть прокручен не целиком. Фантом без названия («Урок»)
+        // не сохраняем: иначе он живёт в кеше и собирает в себя чужую домашку.
         previous?.lessons?.forEach { old ->
+            if (isPhantom(old)) return@forEach
             if (result.none { sameSlot(it, old) }) result.add(old)
         }
 
         val ordered = JournalParser.dedupe(result)
+            .filterNot { isPhantom(it) }
             .sortedWith(compareBy({ it.start.ifBlank { "99:99" } }, { it.subject }))
             .mapIndexed { i, lesson -> lesson.copy(index = i + 1) }
 
@@ -1534,6 +1591,31 @@ object SchoolMerger {
             updatedAt = now,
             source = source
         )
+    }
+
+    /**
+     * Похож ли сохранённый день на другой день недели, прочитанный под той же
+     * датой. Один несовпавший урок — это замена или перенос внутри дня;
+     * два и больше — уже другое расписание.
+     */
+    private fun looksLikeAnotherDay(previous: SchoolDay, incoming: SchoolDay): Boolean {
+        var conflicts = 0
+        for (old in previous.lessons) {
+            if (old.index <= 0) continue
+            val fresh = incoming.lessons.firstOrNull { it.index == old.index } ?: continue
+            val timeChanged = old.start.isNotBlank() && fresh.start.isNotBlank() &&
+                old.start != fresh.start
+            val subjectChanged = old.subject.isNotBlank() && fresh.subject.isNotBlank() &&
+                !sameSubject(old.subject, fresh.subject)
+            if (timeChanged || subjectChanged) conflicts++
+        }
+        return conflicts >= 2
+    }
+
+    /** Урок без названия («Урок») или пустой — фантом из старого кеша. */
+    private fun isPhantom(lesson: Lesson): Boolean {
+        val subject = lesson.subject.trim()
+        return subject.isEmpty() || Regex("""(?iu)^урок(?:\s*\d{1,2})?$""").matches(subject)
     }
 
     /**

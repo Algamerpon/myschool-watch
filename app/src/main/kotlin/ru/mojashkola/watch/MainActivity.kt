@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,12 +22,14 @@ import ru.mojashkola.watch.collect.TargetApps
 import ru.mojashkola.watch.data.SchoolStore
 import ru.mojashkola.watch.sync.WatchSync
 import ru.mojashkola.watch.ui.MainScreen
+import ru.mojashkola.watch.ui.PhoneSettings
 
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SchoolStore.init(this)
+        PhoneSettings.init(this)
 
         val activity = this
 
@@ -50,23 +51,24 @@ class MainActivity : ComponentActivity() {
             val data by SchoolStore.data.collectAsStateWithLifecycle()
             val lastSync by SchoolStore.lastSyncAt.collectAsStateWithLifecycle()
             val message by CollectionPipeline.message.collectAsStateWithLifecycle()
+            val settings by PhoneSettings.settings.collectAsStateWithLifecycle()
 
-            MaterialTheme {
-                MainScreen(
-                    data = data,
-                    lastSyncAt = lastSync,
-                    status = status,
-                    message = message,
-                    showDiagnostics = showDiagnostics,
-                    onToggleDiagnostics = { showDiagnostics = !showDiagnostics },
-                    onOpenJournal = { openJournal() },
-                    onGrantNotifications = { openNotificationSettings() },
-                    onGrantAccessibility = { openAccessibilitySettings() },
-                    onShareDump = { Diagnostics.share(activity) },
-                    onPushAgain = { WatchSync.push(activity, SchoolStore.snapshot(activity)) },
-                    onClear = { SchoolStore.clear(activity) }
-                )
-            }
+            MainScreen(
+                data = data,
+                lastSyncAt = lastSync,
+                status = status,
+                message = message,
+                showDiagnostics = showDiagnostics,
+                onToggleDiagnostics = { showDiagnostics = !showDiagnostics },
+                settings = settings,
+                onSettingsChange = { PhoneSettings.update(activity, it) },
+                onOpenJournal = { openJournal() },
+                onGrantNotifications = { openNotificationSettings() },
+                onGrantAccessibility = { openAccessibilitySettings() },
+                onShareDump = { Diagnostics.share(activity) },
+                onPushAgain = { WatchSync.push(activity, SchoolStore.snapshot(activity)) },
+                onClear = { SchoolStore.clear(activity) }
+            )
         }
     }
 

@@ -1,33 +1,56 @@
 package ru.mojashkola.watch.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.mojashkola.watch.collect.CollectorStatus
@@ -39,6 +62,36 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Экраны телефона: расписание, настройки и выбор цвета. */
+private enum class Page { MAIN, SETTINGS, ACCENT_COLOR, GRADE_COLOR, HOMEWORK_COLOR, NUMBER_COLOR }
+
+private fun pageFor(target: PhoneSettings.ColorTarget): Page = when (target) {
+    PhoneSettings.ColorTarget.ACCENT -> Page.ACCENT_COLOR
+    PhoneSettings.ColorTarget.GRADE -> Page.GRADE_COLOR
+    PhoneSettings.ColorTarget.HOMEWORK -> Page.HOMEWORK_COLOR
+    PhoneSettings.ColorTarget.NUMBER -> Page.NUMBER_COLOR
+}
+
+private fun colorTitle(target: PhoneSettings.ColorTarget): String = when (target) {
+    PhoneSettings.ColorTarget.ACCENT -> "Цвет интерфейса"
+    PhoneSettings.ColorTarget.GRADE -> "Цвет оценок"
+    PhoneSettings.ColorTarget.HOMEWORK -> "Цвет домашки"
+    PhoneSettings.ColorTarget.NUMBER -> "Цвет номеров"
+}
+
+private fun PhonePalette.colorOf(target: PhoneSettings.ColorTarget): Color = when (target) {
+    PhoneSettings.ColorTarget.ACCENT -> accent
+    PhoneSettings.ColorTarget.GRADE -> grade
+    PhoneSettings.ColorTarget.HOMEWORK -> homework
+    PhoneSettings.ColorTarget.NUMBER -> number
+}
 
 @Composable
 fun MainScreen(
@@ -48,6 +101,8 @@ fun MainScreen(
     onToggleDiagnostics: () -> Unit,
     status: CollectorStatus,
     message: String,
+    settings: PhoneSettings.Settings,
+    onSettingsChange: (PhoneSettings.Settings) -> Unit,
     onOpenJournal: () -> Unit,
     onGrantNotifications: () -> Unit,
     onGrantAccessibility: () -> Unit,
@@ -55,238 +110,252 @@ fun MainScreen(
     onPushAgain: () -> Unit,
     onClear: () -> Unit
 ) {
-    val today = Dates.todayIso()
-    val day = data.day(today)
+    val palette = paletteFor(settings)
+    var pageName by rememberSaveable { mutableStateOf(Page.MAIN.name) }
+    val page = Page.valueOf(pageName)
 
-    Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Column {
+    BackHandler(enabled = page != Page.MAIN) {
+        pageName = if (page == Page.SETTINGS) Page.MAIN.name else Page.SETTINGS.name
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
+        when (page) {
+            Page.MAIN -> MainPage(
+                data = data,
+                lastSyncAt = lastSyncAt,
+                status = status,
+                message = message,
+                showDiagnostics = showDiagnostics,
+                onToggleDiagnostics = onToggleDiagnostics,
+                palette = palette,
+                settings = settings,
+                onOpenJournal = onOpenJournal,
+                onGrantNotifications = onGrantNotifications,
+                onGrantAccessibility = onGrantAccessibility,
+                onShareDump = onShareDump,
+                onPushAgain = onPushAgain,
+                onClear = onClear,
+                onOpenSettings = { pageName = Page.SETTINGS.name }
+            )
+
+            Page.SETTINGS -> SettingsPage(
+                palette = palette,
+                settings = settings,
+                onSettingsChange = onSettingsChange,
+                onOpenColor = { target -> pageName = pageFor(target).name },
+                onBack = { pageName = Page.MAIN.name }
+            )
+
+            else -> {
+                val target = when (page) {
+                    Page.ACCENT_COLOR -> PhoneSettings.ColorTarget.ACCENT
+                    Page.HOMEWORK_COLOR -> PhoneSettings.ColorTarget.HOMEWORK
+                    Page.NUMBER_COLOR -> PhoneSettings.ColorTarget.NUMBER
+                    else -> PhoneSettings.ColorTarget.GRADE
+                }
+                ColorPickerPage(
+                    title = colorTitle(target),
+                    initial = palette.colorOf(target),
+                    palette = palette,
+                    onApply = { argb ->
+                        onSettingsChange(settings.withColor(target, argb))
+                        pageName = Page.SETTINGS.name
+                    },
+                    onBack = { pageName = Page.SETTINGS.name }
+                )
+            }
+        }
+    }
+}
+
+// --- Расписание -----------------------------------------------------------
+
+@Composable
+private fun MainPage(
+    data: SchoolData,
+    lastSyncAt: Long,
+    status: CollectorStatus,
+    message: String,
+    showDiagnostics: Boolean,
+    onToggleDiagnostics: () -> Unit,
+    palette: PhonePalette,
+    settings: PhoneSettings.Settings,
+    onOpenJournal: () -> Unit,
+    onGrantNotifications: () -> Unit,
+    onGrantAccessibility: () -> Unit,
+    onShareDump: () -> Unit,
+    onPushAgain: () -> Unit,
+    onClear: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val today = Dates.todayIso()
+    // Показываем день, который прочитан с экрана дневника последним, а не
+    // всегда «сегодня»: иначе над уроками вчерашнего дня стоит сегодняшняя дата.
+    val opened = data.days.values
+        .filter { it.lessons.isNotEmpty() }
+        .maxByOrNull { it.updatedAt }
+    val shownDate = opened?.date ?: today
+    val day = data.day(shownDate)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        "Моя школа → часы",
-                        style = MaterialTheme.typography.headlineSmall,
+                        text = "МОЯ ШКОЛА → ЧАСЫ",
+                        modifier = Modifier.weight(1f),
+                        color = palette.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp
+                    )
+                    PillButton(text = "Настройки", palette = palette, onClick = onOpenSettings)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = Dates.human(shownDate),
+                    color = palette.primary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val subtitle = listOfNotNull(
+                    data.className.takeIf { it.isNotBlank() },
+                    day?.lessons?.size?.takeIf { it > 0 }?.let { "$it ${lessonsWord(it)}" }
+                ).joinToString(" · ")
+                Text(
+                    text = subtitle.ifBlank { "расписание и домашние задания" },
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                Text("Источники данных", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                PermissionRow(
+                    title = "Уведомления «Моей школы»",
+                    granted = status.notificationsGranted,
+                    action = "Разрешить",
+                    palette = palette,
+                    onAction = onGrantNotifications
+                )
+                Spacer(Modifier.height(6.dp))
+                PermissionRow(
+                    title = "Чтение экрана дневника",
+                    granted = status.accessibilityGranted,
+                    action = "Включить",
+                    palette = palette,
+                    onAction = onGrantAccessibility
+                )
+                if (!status.journalInstalled) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Приложение «Моя школа» не найдено — откроется веб-версия.",
+                        color = palette.secondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                Text("Как получить данные", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Откройте дневник и пролистайте расписание — текст прочитается сам. " +
+                        "Пуши о новых ДЗ подхватываются в фоне.",
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(text = "Открыть «Мою школу»", palette = palette, onClick = onOpenJournal)
+                if (message.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = palette.accent, fontSize = 11.sp)
+                }
+            }
+        }
+
+        if (day != null && day.lessons.isNotEmpty()) {
+            item {
+                Text(
+                    text = if (Dates.isToday(shownDate)) "СЕГОДНЯ" else "ОТКРЫТЫЙ ДЕНЬ",
+                    modifier = Modifier.padding(top = 4.dp),
+                    color = palette.secondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.4.sp
+                )
+            }
+            items(day.lessons, key = { it.index }) { lesson ->
+                LessonCard(lesson = lesson, palette = palette, settings = settings)
+            }
+        } else {
+            item {
+                Pane(palette = palette) {
+                    Text("Пока пусто", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "Откройте дневник на нужном дне — уроки появятся здесь и на часах.",
+                        color = palette.secondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Диагностика",
+                        modifier = Modifier.weight(1f),
+                        color = palette.primary,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Расписание и ДЗ подтягиваются с телефона на Wear OS автоматически",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            item { StatusCard(status, onGrantNotifications, onGrantAccessibility) }
-
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Как получить данные", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Откройте дневник и пролистайте расписание — текст прочитается сам, " +
-                                "без ввода руками. Пуш-уведомления о новых ДЗ подхватываются в фоне.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onOpenJournal, modifier = Modifier.fillMaxWidth()) {
-                            Text("Открыть «Мою школу»")
-                        }
-                        if (message.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (day == null) "На сегодня данных нет" else "Сегодня · ${Dates.human(today)}",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
                         formatTime(lastSyncAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = palette.secondary,
+                        fontSize = 10.sp
                     )
                 }
-            }
-
-            val lessons = day?.lessons.orEmpty()
-            if (lessons.isEmpty()) {
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Text(
-                            "Пусто. Откройте дневник на нужном дне — уроки появятся здесь и на часах.",
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            } else {
-                items(lessons, key = { it.index }) { lesson -> LessonCard(lesson) }
-            }
-
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Диагностика", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Если уроки не появляются — посмотрите, что приложение видит на экране дневника.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = onToggleDiagnostics, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (showDiagnostics) "Скрыть диагностику" else "Показать диагностику")
-                        }
-                        if (showDiagnostics) {
-                            Spacer(Modifier.height(8.dp))
-                            DiagnosticsBlock(data)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = onShareDump, modifier = Modifier.fillMaxWidth()) {
-                            Text("Отправить дамп экрана")
-                        }
-                        OutlinedButton(onClick = onPushAgain, modifier = Modifier.fillMaxWidth()) {
-                            Text("Отправить данные на часы ещё раз")
-                        }
-                        TextButton(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
-                            Text("Очистить данные")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Экран самодиагностики: показывает, что реально пришло от службы чтения экрана,
- * и что из этого вытащил парсер. Позволяет понять причину без пересылки данных.
- */
-@Composable
-private fun DiagnosticsBlock(data: SchoolData) {
-    val report = remember(data) { Diagnostics.readStatusReport() }
-    val context = LocalContext.current
-    val dump = remember(data) { Diagnostics.read(context) }
-
-    Column {
-        Text(
-            "Дней в базе: ${data.days.size} · источник: ${data.source.ifBlank { "—" }}",
-            style = MaterialTheme.typography.labelMedium
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Событий чтения экрана: ${report.events} · не нашлось уроков: ${report.emptyParses}",
-            style = MaterialTheme.typography.labelMedium
-        )
-        Text(
-            "Последний пакет: ${report.lastPackage.ifBlank { "—" }}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            "Последняя проблема: ${report.lastProblem.ifBlank { "—" }}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (dump.isBlank()) {
-                "Экран ещё не читался. Убедитесь, что включено «чтение экрана», откройте «Мою школу» и полистайте дневник."
-            } else {
-                "Разобрано из последнего экрана:"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (data.days.isNotEmpty()) {
-            // Компактный список: по нему сразу видно, куда приклеились оценки
-            // и какие уроки задвоились. Это короткий текст, его удобно прислать.
-            Text(
-                text = data.days.values
-                    .flatMap { it.lessons }
-                    .joinToString("\n") { l ->
-                        val grade = if (l.grade.isBlank()) "" else "  [оценка ${l.grade}]"
-                        "${l.index}. ${l.subject}  ${l.timeLabel}$grade"
-                    },
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 200.dp)
-                    .verticalScroll(rememberScrollState())
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-        if (dump.isNotBlank()) {
-            Text(
-                text = "Сырые строки экрана (первые 1200 символов):",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = dump.take(1200),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState())
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusCard(
-    status: CollectorStatus,
-    onGrantNotifications: () -> Unit,
-    onGrantAccessibility: () -> Unit
-) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Text("Источники данных", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(10.dp))
-
-            PermissionRow(
-                title = "Уведомления «Моей школы»",
-                granted = status.notificationsGranted,
-                action = "Разрешить",
-                onAction = onGrantNotifications
-            )
-            Spacer(Modifier.height(8.dp))
-            PermissionRow(
-                title = "Чтение экрана дневника",
-                granted = status.accessibilityGranted,
-                action = "Включить",
-                onAction = onGrantAccessibility
-            )
-
-            if (!status.journalInstalled) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Само приложение «Моя школа» не найдено — откроется веб-версия.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    "Если уроки не появляются — посмотрите, что приложение видит на экране дневника.",
+                    color = palette.secondary,
+                    fontSize = 12.sp
                 )
+                Spacer(Modifier.height(10.dp))
+                GhostButton(
+                    text = if (showDiagnostics) "Скрыть диагностику" else "Показать диагностику",
+                    palette = palette,
+                    onClick = onToggleDiagnostics
+                )
+                if (showDiagnostics) {
+                    Spacer(Modifier.height(10.dp))
+                    DiagnosticsBlock(data = data, palette = palette)
+                }
+                Spacer(Modifier.height(8.dp))
+                GhostButton(text = "Отправить дамп экрана", palette = palette, onClick = onShareDump)
+                Spacer(Modifier.height(8.dp))
+                GhostButton(text = "Отправить данные на часы ещё раз", palette = palette, onClick = onPushAgain)
+                Spacer(Modifier.height(8.dp))
+                GhostButton(text = "Очистить данные", palette = palette, onClick = onClear)
             }
         }
     }
@@ -297,91 +366,829 @@ private fun PermissionRow(
     title: String,
     granted: Boolean,
     action: String,
+    palette: PhonePalette,
     onAction: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = if (granted) "✓" else "○",
-            fontSize = 18.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
-            color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            color = if (granted) palette.accent else palette.secondary
         )
         Spacer(Modifier.width(10.dp))
-        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            color = palette.primary,
+            fontSize = 13.sp
+        )
         if (granted) {
-            Text("вкл", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("вкл", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         } else {
-            TextButton(onClick = onAction) { Text(action) }
+            PillButton(text = action, palette = palette, onClick = onAction)
         }
     }
 }
 
 @Composable
-private fun LessonCard(lesson: Lesson) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
+private fun LessonCard(lesson: Lesson, palette: PhonePalette, settings: PhoneSettings.Settings) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.card)
+            .border(1.dp, palette.cardBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            NumberBadge(index = lesson.index, palette = palette)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${lesson.index}.",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    text = lesson.subject.ifBlank { "Урок ${lesson.index}" },
+                    color = palette.primary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        lesson.subject.ifBlank { "Урок ${lesson.index}" },
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    val meta = buildList {
-                        if (lesson.timeLabel.isNotBlank()) add(lesson.timeLabel)
-                        if (lesson.room.isNotBlank()) add("каб. ${lesson.room}")
-                    }.joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        Text(
-                            meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                val meta = listOfNotNull(
+                    lesson.timeLabel.takeIf { it.isNotBlank() },
+                    lesson.room.takeIf { settings.showRoom && it.isNotBlank() }?.let { "каб. $it" }
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = palette.secondary, fontSize = 11.5.sp)
                 }
             }
-
-            if (lesson.hasHomework) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "ДЗ: ${lesson.homework}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            if (settings.showGrades && lesson.hasGrade) {
+                Spacer(Modifier.width(8.dp))
+                GradeBadge(grade = lesson.grade, palette = palette)
             }
+        }
 
-            // Оценка — в конце пункта этого урока, выделенным шрифтом.
-            if (lesson.hasGrade) {
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Оценка:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = lesson.grade,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+        if (settings.showHomework && lesson.hasHomework) {
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.homeworkSoft)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("ДЗ", color = palette.homework, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = lesson.homework,
+                    modifier = Modifier.weight(1f),
+                    color = palette.homework,
+                    fontSize = 12.sp
+                )
             }
         }
     }
 }
 
+@Composable
+private fun NumberBadge(index: Int, palette: PhonePalette) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(palette.numberSoft),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (index > 0) index.toString() else "•",
+            color = palette.number,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun GradeBadge(grade: String, palette: PhonePalette) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(palette.gradeSoft)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(grade, color = palette.grade, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun DiagnosticsBlock(data: SchoolData, palette: PhonePalette) {
+    val report = remember(data) { Diagnostics.readStatusReport() }
+    val context = LocalContext.current
+    val dump = remember(data) { Diagnostics.read(context) }
+
+    Column {
+        Text(
+            "Дней в базе: ${data.days.size} · источник: ${data.source.ifBlank { "—" }}",
+            color = palette.primary,
+            fontSize = 11.sp
+        )
+        Text(
+            "Событий чтения экрана: ${report.events} · не нашлось уроков: ${report.emptyParses}",
+            color = palette.primary,
+            fontSize = 11.sp
+        )
+        Text(
+            "Последний пакет: ${report.lastPackage.ifBlank { "—" }}",
+            color = palette.secondary,
+            fontSize = 10.sp
+        )
+        Text(
+            "Последняя проблема: ${report.lastProblem.ifBlank { "—" }}",
+            color = palette.secondary,
+            fontSize = 10.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (dump.isBlank()) {
+                "Экран ещё не читался. Убедитесь, что включено «чтение экрана», откройте «Мою школу» и полистайте дневник."
+            } else {
+                "Разобрано из последнего экрана:"
+            },
+            color = palette.secondary,
+            fontSize = 10.sp
+        )
+        if (data.days.isNotEmpty()) {
+            Text(
+                text = data.days.values
+                    .flatMap { it.lessons }
+                    .joinToString("\n") { l ->
+                        val grade = if (l.grade.isBlank()) "" else "  [оценка ${l.grade}]"
+                        "${l.index}. ${l.subject}  ${l.timeLabel}$grade"
+                    },
+                color = palette.primary,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp)
+                    .verticalScroll(rememberScrollState())
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (dump.isNotBlank()) {
+            Text(
+                "Сырые строки экрана (первые 1200 символов):",
+                color = palette.secondary,
+                fontSize = 10.sp
+            )
+            Text(
+                text = dump.take(1200),
+                color = palette.primary,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            )
+        }
+    }
+}
+
+// --- Настройки ------------------------------------------------------------
+
+@Composable
+private fun SettingsPage(
+    palette: PhonePalette,
+    settings: PhoneSettings.Settings,
+    onSettingsChange: (PhoneSettings.Settings) -> Unit,
+    onOpenColor: (PhoneSettings.ColorTarget) -> Unit,
+    onBack: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Column {
+                PillButton(text = "‹ Назад", palette = palette, onClick = onBack)
+                Spacer(Modifier.height(12.dp))
+                Text("Настройки", color = palette.primary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("вид расписания на телефоне", color = palette.secondary, fontSize = 12.sp)
+            }
+        }
+
+        item { SectionLabel("ОФОРМЛЕНИЕ", palette) }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ThemeOption(
+                    text = "Тёмная",
+                    selected = settings.theme == PhoneSettings.Theme.DARK,
+                    palette = palette
+                ) { onSettingsChange(settings.copy(theme = PhoneSettings.Theme.DARK)) }
+                ThemeOption(
+                    text = "Светлая",
+                    selected = settings.theme == PhoneSettings.Theme.LIGHT,
+                    palette = palette
+                ) { onSettingsChange(settings.copy(theme = PhoneSettings.Theme.LIGHT)) }
+            }
+        }
+
+        item { SectionLabel("НА ЭКРАНЕ", palette) }
+        item {
+            SettingsToggle(
+                title = "Домашние задания",
+                checked = settings.showHomework,
+                palette = palette
+            ) { onSettingsChange(settings.copy(showHomework = it)) }
+        }
+        item {
+            SettingsToggle(
+                title = "Оценки",
+                checked = settings.showGrades,
+                palette = palette
+            ) { onSettingsChange(settings.copy(showGrades = it)) }
+        }
+        item {
+            SettingsToggle(
+                title = "Номер кабинета",
+                checked = settings.showRoom,
+                palette = palette
+            ) { onSettingsChange(settings.copy(showRoom = it)) }
+        }
+
+        item { SectionLabel("ЦВЕТА", palette) }
+        item {
+            ColorRow(
+                title = "Интерфейс",
+                color = palette.accent,
+                custom = settings.accentColor != null,
+                palette = palette
+            ) { onOpenColor(PhoneSettings.ColorTarget.ACCENT) }
+        }
+        item {
+            ColorRow(
+                title = "Оценки",
+                color = palette.grade,
+                custom = settings.gradeColor != null,
+                palette = palette
+            ) { onOpenColor(PhoneSettings.ColorTarget.GRADE) }
+        }
+        item {
+            ColorRow(
+                title = "Домашние задания",
+                color = palette.homework,
+                custom = settings.homeworkColor != null,
+                palette = palette
+            ) { onOpenColor(PhoneSettings.ColorTarget.HOMEWORK) }
+        }
+        item {
+            ColorRow(
+                title = "Номера уроков",
+                color = palette.number,
+                custom = settings.numberColor != null,
+                palette = palette
+            ) { onOpenColor(PhoneSettings.ColorTarget.NUMBER) }
+        }
+
+        item {
+            Text(
+                "Версия 0.2.0 · Моя школа",
+                modifier = Modifier.padding(top = 8.dp),
+                color = palette.secondary,
+                fontSize = 10.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, palette: PhonePalette) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(top = 6.dp),
+        color = palette.secondary,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.3.sp
+    )
+}
+
+@Composable
+private fun RowScope.ThemeOption(
+    text: String,
+    selected: Boolean,
+    palette: PhonePalette,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .clip(shape)
+            .background(if (selected) palette.accentSoft else palette.pill)
+            .border(1.dp, if (selected) palette.accent else Color.Transparent, shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (selected) palette.accent else palette.secondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun SettingsToggle(
+    title: String,
+    checked: Boolean,
+    palette: PhonePalette,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.card)
+            .border(1.dp, palette.cardBorder, RoundedCornerShape(18.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            color = palette.primary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Spacer(Modifier.width(8.dp))
+        ToggleSwitch(checked = checked, palette = palette)
+    }
+}
+
+@Composable
+private fun ToggleSwitch(checked: Boolean, palette: PhonePalette) {
+    val track by animateColorAsState(
+        targetValue = if (checked) palette.accent else palette.switchOff,
+        label = "switchTrack"
+    )
+    val knobOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        label = "switchKnob"
+    )
+
+    Box(
+        modifier = Modifier
+            .width(46.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(50))
+            .background(track)
+            .padding(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = knobOffset)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (checked) palette.onAccent else palette.switchKnob)
+        )
+    }
+}
+
+@Composable
+private fun ColorRow(
+    title: String,
+    color: Color,
+    custom: Boolean,
+    palette: PhonePalette,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.card)
+            .border(1.dp, palette.cardBorder, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(color)
+                .border(1.dp, palette.cardBorder, CircleShape)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            color = palette.primary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = if (custom) "свой" else "тема",
+            color = palette.secondary,
+            fontSize = 10.sp
+        )
+        Spacer(Modifier.width(6.dp))
+        Text("›", color = palette.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+// --- Выбор цвета ----------------------------------------------------------
+
+private val presetColors = listOf(
+    Color(0xFFFF5C5C), Color(0xFFFF9F43), Color(0xFFFFD93D), Color(0xFF68E08C),
+    Color(0xFF58C4FF), Color(0xFF7C6BFF), Color(0xFFFF6BD6), Color(0xFFF7F8FA)
+)
+
+@Composable
+private fun ColorPickerPage(
+    title: String,
+    initial: Color,
+    palette: PhonePalette,
+    onApply: (Int?) -> Unit,
+    onBack: () -> Unit
+) {
+    val start = remember {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initial.toArgb(), it) }
+    }
+    var hue by rememberSaveable { mutableStateOf(start[0]) }
+    var saturation by rememberSaveable { mutableStateOf(start[1]) }
+    var brightness by rememberSaveable { mutableStateOf(start[2]) }
+    val selected = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness)))
+
+    fun useColor(color: Color) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+        hue = hsv[0]
+        saturation = hsv[1]
+        brightness = hsv[2]
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                PillButton(text = "‹ Назад", palette = palette, onClick = onBack)
+                Spacer(Modifier.height(12.dp))
+                Text(title, color = palette.primary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("коснитесь круга или выберите готовый цвет", color = palette.secondary, fontSize = 12.sp)
+            }
+        }
+
+        item {
+            ColorWheel(
+                hue = hue,
+                saturation = saturation,
+                brightness = brightness,
+                modifier = Modifier.size(240.dp)
+            ) { h, s ->
+                hue = h
+                saturation = s
+            }
+        }
+
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "ЯРКОСТЬ",
+                    color = palette.secondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.3.sp
+                )
+                ValueSlider(value = brightness, palette = palette, onChange = { brightness = it })
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                presetColors.take(4).forEach { preset ->
+                    PresetSwatch(
+                        color = preset,
+                        selected = preset.toArgb() == selected.toArgb(),
+                        palette = palette
+                    ) { useColor(preset) }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                presetColors.drop(4).forEach { preset ->
+                    PresetSwatch(
+                        color = preset,
+                        selected = preset.toArgb() == selected.toArgb(),
+                        palette = palette
+                    ) { useColor(preset) }
+                }
+            }
+        }
+
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(selected)
+                        .border(1.dp, palette.cardBorder, CircleShape)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "R ${selected.red255()} · G ${selected.green255()} · B ${selected.blue255()}",
+                    color = palette.secondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PickerButton(
+                    text = "Сбросить",
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                ) { onApply(null) }
+                PickerButton(
+                    text = "Готово",
+                    highlighted = true,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                ) { onApply(selected.toArgb()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorWheel(
+    hue: Float,
+    saturation: Float,
+    brightness: Float,
+    modifier: Modifier = Modifier,
+    onPick: (Float, Float) -> Unit
+) {
+    val hueColors = remember {
+        (0..12).map { step ->
+            Color(android.graphics.Color.HSVToColor(floatArrayOf((step * 30f) % 360f, 1f, 1f)))
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { position ->
+                    pickHueSat(position, size.width.toFloat(), size.height.toFloat(), onPick)
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { position ->
+                        pickHueSat(position, size.width.toFloat(), size.height.toFloat(), onPick)
+                    },
+                    onDrag = { change, _ ->
+                        pickHueSat(change.position, size.width.toFloat(), size.height.toFloat(), onPick)
+                    }
+                )
+            }
+    ) {
+        val radius = min(size.width, size.height) / 2f
+        drawCircle(brush = Brush.sweepGradient(hueColors, center), radius = radius, center = center)
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(Color.White, Color.White.copy(alpha = 0f)),
+                center = center,
+                radius = radius
+            ),
+            radius = radius,
+            center = center
+        )
+        if (brightness < 0.999f) {
+            drawCircle(
+                color = Color.Black.copy(alpha = (1f - brightness) * 0.85f),
+                radius = radius,
+                center = center
+            )
+        }
+
+        val angle = Math.toRadians(hue.toDouble())
+        val marker = Offset(
+            x = center.x + cos(angle).toFloat() * saturation * radius,
+            y = center.y + sin(angle).toFloat() * saturation * radius
+        )
+        drawCircle(color = Color.White, radius = 9.dp.toPx(), center = marker)
+        drawCircle(
+            color = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness))),
+            radius = 6.dp.toPx(),
+            center = marker
+        )
+    }
+}
+
+@Composable
+private fun ValueSlider(value: Float, palette: PhonePalette, onChange: (Float) -> Unit) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { position ->
+                    onChange((position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { position ->
+                        onChange((position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    },
+                    onDrag = { change, _ ->
+                        onChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    }
+                )
+            }
+    ) {
+        val trackHeight = 10.dp.toPx()
+        val top = (size.height - trackHeight) / 2f
+        drawRoundRect(
+            brush = Brush.horizontalGradient(listOf(Color.Black, Color.White)),
+            topLeft = Offset(0f, top),
+            size = Size(size.width, trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f)
+        )
+        val knob = 11.dp.toPx()
+        val x = knob + value.coerceIn(0f, 1f) * (size.width - 2f * knob)
+        drawCircle(color = palette.primary, radius = knob, center = Offset(x, size.height / 2f))
+        drawCircle(color = palette.secondary, radius = knob - 4.dp.toPx(), center = Offset(x, size.height / 2f))
+    }
+}
+
+@Composable
+private fun PresetSwatch(
+    color: Color,
+    selected: Boolean,
+    palette: PhonePalette,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(color)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) palette.primary else palette.cardBorder,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+    )
+}
+
+@Composable
+private fun PickerButton(
+    text: String,
+    palette: PhonePalette,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (highlighted) palette.accentSoft else palette.pill)
+            .border(1.dp, if (highlighted) palette.accent else Color.Transparent, shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (highlighted) palette.accent else palette.primary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun pickHueSat(
+    position: Offset,
+    width: Float,
+    height: Float,
+    onPick: (Float, Float) -> Unit
+) {
+    val radius = min(width, height) / 2f
+    if (radius <= 0f) return
+    val dx = position.x - width / 2f
+    val dy = position.y - height / 2f
+    val distance = sqrt(dx * dx + dy * dy)
+    var hue = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
+    if (hue < 0f) hue += 360f
+    onPick(hue, (distance / radius).coerceIn(0f, 1f))
+}
+
+private fun Color.red255(): Int = (red * 255f).roundToInt()
+private fun Color.green255(): Int = (green * 255f).roundToInt()
+private fun Color.blue255(): Int = (blue * 255f).roundToInt()
+
+// --- Мелкие элементы ------------------------------------------------------
+
+@Composable
+private fun Pane(
+    palette: PhonePalette,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.card)
+            .border(1.dp, palette.cardBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun PrimaryButton(text: String, palette: PhonePalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(palette.accent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = palette.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun GhostButton(text: String, palette: PhonePalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(palette.pill)
+            .border(1.dp, palette.cardBorder, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = palette.primary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun PillButton(text: String, palette: PhonePalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(palette.pill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+// --- Утилиты --------------------------------------------------------------
+
 private fun formatTime(millis: Long): String {
-    if (millis <= 0L) return "не синхронизировано"
+    if (millis <= 0L) return "нет данных"
     return runCatching {
         DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.forLanguageTag("ru"))
             .format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
+}
+
+private fun lessonsWord(count: Int): String {
+    val mod10 = count % 10
+    val mod100 = count % 100
+    return when {
+        mod10 == 1 && mod100 != 11 -> "урок"
+        mod10 in 2..4 && mod100 !in 12..14 -> "урока"
+        else -> "уроков"
+    }
 }

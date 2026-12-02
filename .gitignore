@@ -10,3 +10,5 @@
 local.properties
 *.apk
 *.aab
+# скриншоты часов с реальным расписанием
+wear_shot*.png
