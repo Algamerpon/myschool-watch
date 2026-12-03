@@ -59,8 +59,7 @@ class TwoDaysMergeTest {
     }
 
     @Test
-    fun `прокрутка того же дня не теряет верхние уроки`() {
-        val merged = SchoolMerger.merge(
+    fun `прокрутка того же дня не теряет верхние уроки`() {        val merged = SchoolMerger.merge(
             SchoolData(),
             JournalParser.parseScreen(secondDay, "2026-12-02"),
             "screen"
@@ -81,5 +80,19 @@ class TwoDaysMergeTest {
         val lessons = scrolled.days["2026-12-02"]!!.lessons
         assertEquals("потерялись уроки вне экрана: ${lessons.map { it.subject }}", 7, lessons.size)
         assertEquals("География", lessons.first().subject)
+    }
+
+    @Test
+    fun `дата из заголовка урока не даёт писать чужой день в сегодня`() {
+        val dump = """
+            Пятница 4 дек
+            10:30–11:10
+            Геометрия
+            каб. 325
+        """.trimIndent()
+
+        val day = JournalParser.parseScreen(dump, "2026-12-03")
+
+        assertEquals("уроки уехали не на тот день", "2026-12-04", day.date)
     }
 }

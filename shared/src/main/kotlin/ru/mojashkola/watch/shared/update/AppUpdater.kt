@@ -54,8 +54,19 @@ object AppUpdater {
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val USER_AGENT = "MoyashkolaWatch-Updater"
 
+    /** Ответ на ручную проверку в сборке без публикуемого релиза. */
+    const val SELF_UPDATE_OFF =
+        "Эта сборка обновляется вручную: в GitHub её нет."
+
     private lateinit var appContext: Context
     private lateinit var assetName: String
+
+    /**
+     * Есть ли смысл проверять обновления. Имя APK приходит из сборки;
+     * пустое имя выключает проверку (сборка без публикуемого релиза).
+     */
+    var enabled: Boolean = true
+        private set
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -63,6 +74,7 @@ object AppUpdater {
     fun init(context: Context, assetName: String) {
         appContext = context.applicationContext
         this.assetName = assetName
+        enabled = assetName.isNotBlank()
     }
 
     fun currentVersion(): String = runCatching {
@@ -76,6 +88,10 @@ object AppUpdater {
      */
     suspend fun check(manual: Boolean = false) {
         if (!::appContext.isInitialized) return
+        if (!enabled) {
+            if (manual) _state.value = UpdateState.Failed(SELF_UPDATE_OFF)
+            return
+        }
         if (!manual && recentlyChecked()) return
 
         _state.value = UpdateState.Checking
@@ -99,6 +115,7 @@ object AppUpdater {
 
     /** Скачивает APK, обновляя прогресс в [state]. */
     suspend fun download() {
+        if (!enabled) return
         val available = _state.value as? UpdateState.Available ?: return
         _state.value = UpdateState.Downloading(available.info, 0L, available.info.apkSize)
         try {

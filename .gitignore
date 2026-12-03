@@ -20,3 +20,16 @@ icon-preview.png
 /gradle-*.zip
 /gradle/gradle-*/
 /.gradle-home/
+# Обученный русский язык для Tesseract (3.8 МБ): не кладём в git,
+# скачивается скриптом tools/build/fetch_tessdata.py.
+/app/src/main/assets/tessdata/rus.traineddata
+__pycache__/
+*.pyc
+# Выгрузки сессий, вложения и снимки экрана с реальным расписанием.
+/Абоба
+*.jsonl
+/.cloud-attachments/
+/.freebuff/
+/tools/screen.png
+/tools/journal_dump.txt
+/tools/ui.xml

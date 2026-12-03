@@ -22,7 +22,10 @@ import ru.mojashkola.watch.collect.CollectionPipeline
 import ru.mojashkola.watch.collect.CollectorStatus
 import ru.mojashkola.watch.collect.Diagnostics
 import ru.mojashkola.watch.collect.TargetApps
+import ru.mojashkola.watch.data.DiaryStore
 import ru.mojashkola.watch.data.SchoolStore
+import ru.mojashkola.watch.shared.parse.ScheduleMatcher
+import ru.mojashkola.watch.shared.parse.SchoolMerger
 import ru.mojashkola.watch.shared.update.AppUpdater
 import ru.mojashkola.watch.sync.WatchSync
 import ru.mojashkola.watch.ui.MainScreen
@@ -34,7 +37,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         SchoolStore.init(this)
         PhoneSettings.init(this)
-        AppUpdater.init(this, "app-release.apk")
+        // Имя APK для обновления задаётся сборкой в build.gradle.kts.
+        AppUpdater.init(this, BuildConfig.UPDATE_APK)
 
         val activity = this
 
@@ -82,7 +86,21 @@ class MainActivity : ComponentActivity() {
                 updateState = updateState,
                 onCheckUpdate = { scope.launch { AppUpdater.check(manual = true) } },
                 onDownloadUpdate = { scope.launch { AppUpdater.download() } },
-                onInstallUpdate = { AppUpdater.install() }
+                onInstallUpdate = { AppUpdater.install() },
+                onSaveManualDay = { day ->
+                    val current = SchoolStore.snapshot(activity)
+                    SchoolStore.save(activity, SchoolMerger.upsertManual(current, day))
+                },
+                onDeleteDay = { date ->
+                    val current = SchoolStore.snapshot(activity)
+                    SchoolStore.save(activity, SchoolMerger.removeDay(current, date))
+                },
+                onVerifyDay = { day ->
+                    // Дневник мог быть прочитан раньше: сверяем по символам
+                    // и подставляем домашку к совпавшим урокам.
+                    val diary = DiaryStore.day(activity, day.date)
+                    if (diary == null) null else ScheduleMatcher.attach(day, diary)
+                }
             )
         }
     }

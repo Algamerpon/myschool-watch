@@ -30,6 +30,7 @@ python tools/build/build_all.py test # только тесты парсера (�
 | `accept_licenses.py` | пишет файлы лицензий SDK (`y \| sdkmanager` здесь не работает: подпроцесс не может читать stdin) |
 | `install_sdk.py` | ставит `platform-tools`, `platforms;android-34`, `build-tools;34.0.0` |
 | `build_all.py` | копирует проект в `%TEMP%`, пишет `local.properties`, запускает Gradle, складывает APK в `out/` |
+| `fetch_tessdata.py` | скачивает русский язык Tesseract в `app/src/main/assets/tessdata` (в git его нет) |
 | `debug_parser.py`, `trace_v2.py`, `trace_exact.py` | черновые отладочные скрипты, оставлены для истории; в сборке не участвуют |
 
 ## Важные грабли, которые уже обойдены

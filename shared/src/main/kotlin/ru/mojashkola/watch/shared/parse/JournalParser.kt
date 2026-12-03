@@ -110,10 +110,29 @@ object JournalParser {
             """июн[яь]|июл[яь]|август[а]?|сентябр[яь]|октябр[яь]|ноябр[яь]|декабр[яь])\s*$"""
     )
 
+    /**
+     * Заголовок урока в дневнике: «Пятница 4 дек».
+     *
+     * Днём недели вперёд приложение подписывает выбранный день, когда открыт
+     * конкретный урок. Без этого разбора уроки чужого дня писались на «сегодня»,
+     * и в дне оказывалось «8 + 7» уроков.
+     */
+    private val lessonDayHeader = Regex(
+        """(?iu)^\s*(?:понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\s*,?\s*""" +
+            """(\d{1,2})\s+(янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)[а-яё]*\.?\s*$"""
+    )
+
     private val russianMonths = mapOf(
         "январ" to 1, "феврал" to 2, "март" to 3, "апрел" to 4,
         "ма" to 5, "июн" to 6, "июл" to 7, "август" to 8,
         "сентябр" to 9, "октябр" to 10, "ноябр" to 11, "декабр" to 12
+    )
+
+    /** Короткие месяцы из заголовка урока: «4 дек». */
+    private val shortMonths = mapOf(
+        "янв" to 1, "фев" to 2, "мар" to 3, "апр" to 4,
+        "май" to 5, "мая" to 5, "июн" to 6, "июл" to 7, "авг" to 8,
+        "сен" to 9, "окт" to 10, "ноя" to 11, "дек" to 12
     )
 
     private val russianWeekdays = mapOf(
@@ -141,7 +160,7 @@ object JournalParser {
     private val junkLine = Regex(
         """(?iu)^\s*(?:аватар\b|инициал\w*|ученик\b|профиль\b|поделиться\s+расписанием|""" +
             """урок\s+уже\s+начался|сегодня\b|вес\s+оценки|внеурочная\s+деятельность\b|""" +
-            """расписание\b|оценки\b|задания\b)"""
+            """расписание\b|оценки\b|задания\b|предмет\w*\b)"""
     )
 
     /**
@@ -182,6 +201,12 @@ object JournalParser {
     private val breakMarker = Regex("""(?iu)^(?:[\s\-–—•·]*)(перемена|перерыв|большая\s+перемена|обед|обеденный\s+перерыв)\b""")
 
     /** Ярлык без текста: «Домашнее задание» отдельным узлом перед самим заданием. */
+    /** Отдельный чип «Контрольная работа», «Диктант», «Зачёт» в карточке урока. */
+    private val controlLabel = Regex(
+        """(?iu)(контрольн(?:ая|ый|ого|ому)?\s*(?:работа|диктант|срез)?|самостоятельн(?:ая|ый)\s+работа|""" +
+            """проверочн(?:ая|ый)\s+работа|зач[её]т|диктант|итоговое\s+(?:собеседование|сочинение))"""
+    )
+
     private val hwLabelOnly = Regex("""(?iu)^(домашнее\s+задание|домашняя\s+работа|задание\s+на\s+дом|домашка|дз)\s*[:\-–—]?\s*$""")
 
     /** Домашка ищется и в начале строки, и после другого текста («Предмет — ДЗ: …»). */
@@ -416,8 +441,19 @@ object JournalParser {
         val today = runCatching { LocalDate.parse(fallbackDate) }.getOrElse { LocalDate.now() }
 
         detectDayHeader(lines, today)?.let { return it.toString() }
+        detectLessonDayHeader(lines, today)?.let { return it.toString() }
         detectSelectedWeekDay(lines, today)?.let { return it.toString() }
         return fallbackDate
+    }
+
+    private fun detectLessonDayHeader(lines: List<String>, today: LocalDate): LocalDate? {
+        for (line in lines) {
+            val m = lessonDayHeader.matchEntire(line) ?: continue
+            val day = m.groupValues[1].toIntOrNull() ?: continue
+            val month = shortMonths[m.groupValues[2].lowercase().take(3)] ?: continue
+            nearestDate(today, month, day)?.let { return it }
+        }
+        return null
     }
 
     private fun detectDayHeader(lines: List<String>, today: LocalDate): LocalDate? {
@@ -546,8 +582,21 @@ object JournalParser {
 
             // Домашка: всё после «Домашнее задание,».
             val hwMatch = compactHomework.find(tail)
-            val homework = hwMatch?.groupValues?.get(1)?.trim().orEmpty()
-            val head = if (hwMatch != null) tail.substring(0, hwMatch.range.first) else tail
+            val homework = HomeworkText.clean(collapseRepeats(hwMatch?.groupValues?.get(1)?.trim().orEmpty()))
+            val headWithControl = if (hwMatch != null) tail.substring(0, hwMatch.range.first) else tail
+
+            // Контрольная работа — отдельный чип в строке урока. Вырезаем его
+            // из головы, иначе он попадёт в название предмета или потеряется
+            // совсем: чип идёт между предметом и «Домашнее задание».
+            val controlMatch = controlLabel.find(headWithControl)
+            val control = controlMatch?.let { cleanControl(it.value) }.orEmpty()
+            val head = if (controlMatch != null) {
+                headWithControl.removeRange(controlMatch.range)
+                    .replace(Regex("""\s*[,;|\-–—]\s*"""), " ")
+                    .trim()
+            } else {
+                headWithControl
+            }
 
             // Оценка: «5, вес оценки» или «5 (2), вес оценки».
             val gradeMatch = compactGrade.find(head)
@@ -580,6 +629,7 @@ object JournalParser {
                     room = room,
                     homework = homework,
                     grade = grade,
+                    control = control,
                     source = "screen"
                 )
             )
@@ -667,7 +717,7 @@ object JournalParser {
         val fromBlocks = blocks
             .filterNot { isUiOnlyBlock(it) }
             .mapNotNull { parseBlock(it) }
-            .filter { it.grade.isNotBlank() }
+            .filter { it.grade.isNotBlank() || it.control.isNotBlank() }
         if (fromBlocks.isEmpty()) return compact
 
         return compact.map { lesson ->
@@ -688,6 +738,14 @@ object JournalParser {
                 !hasGradeIndex(lesson.grade) && hasGradeIndex(source.grade) &&
                     sameGradeValues(lesson.grade, source.grade) -> lesson.copy(grade = source.grade)
                 else -> lesson
+            }.let { merged ->
+                // Чип контрольной может быть только в карточке (или только в
+                // строке) — не теряем его при склейке двух представлений.
+                if (merged.control.isBlank() && source.control.isNotBlank()) {
+                    merged.copy(control = source.control)
+                } else {
+                    merged
+                }
             }
         }
     }
@@ -961,10 +1019,18 @@ object JournalParser {
         if (findMarker(line) != null) return false
         if (looksLikeDateLabel(line)) return false
         if (numberedDotMarker.containsMatchIn(line)) return false
+        // «Контрольная работа» — чип урока, а не название предмета.
+        if (controlLabel.containsMatchIn(line)) return false
         // Шапка и профиль («аватар, Иван Иванов, Ученик») уроком не являются.
         if (junkLine.containsMatchIn(line)) return false
         return true
     }
+
+    /** «Контрольная работа» — чип урока, а не название предмета. */
+    private fun cleanControl(value: String): String = value
+        .trim()
+        .replace(Regex("""\s+"""), " ")
+        .replaceFirstChar { ch -> ch.uppercase() }
 
     /** Служебная строка: только время с кабинетом, без названия. */
     private fun isSlotOnly(line: String): Boolean {
@@ -980,19 +1046,38 @@ object JournalParser {
     private fun applyContent(line: String, m: RowBuilder) {
         if (!m.hasContent() && m.number <= 0) return
 
-        // 1. Домашка — самая приоритетная проверка: «ДЗ: …», «Домашнее задание …».
-        val hwFound = hwAnywhere.find(line)
-        val hwText = hwFound?.groupValues?.get(1)?.trim().orEmpty()
+        // 1. Контрольная работа — отдельный красный чип, не домашка и не оценка.
+        //    Чип может стоять и отдельной строкой, и в одной строке с предметом
+        //    («Алгебра Контрольная работа»): тогда вырезаем только сам чип,
+        //    а остаток разбираем как название предмета.
+        var text = line
+        val chips = controlLabel.findAll(text).toList()
+        if (chips.isNotEmpty()) {
+            val chip = cleanControl(chips.first().value)
+            // Экран иногда отдаёт тот же чип несколько раз — не копим его.
+            if (!m.control.contains(chip, ignoreCase = true)) {
+                m.control = joinText(m.control, chip)
+            }
+            // Вырезаем все повторы чипа, остаток строки — название предмета.
+            chips.asReversed().forEach { text = text.removeRange(it.range) }
+            text = text.replace(Regex("""\s*[,;|\-–—]\s*"""), " ").trim()
+            if (text.isEmpty()) return
+        }
+
+        // 2. Домашка — самая приоритетная проверка: «ДЗ: …», «Домашнее задание …».
+        val hwFound = hwAnywhere.find(text)
+        val hwText = HomeworkText.clean(hwFound?.groupValues?.get(1)?.trim().orEmpty())
         if (hwFound != null && hwText.length >= 2) {
             m.homework = joinText(m.homework, hwText)
             return
         }
-        if (hwLabelOnly.matches(line)) {
+        if (hwLabelOnly.matches(text)) {
             m.hwLabelSeen = true
             return
         }
         if (m.hwLabelSeen) {
-            m.homework = joinText(m.homework, line)
+            val cleaned = HomeworkText.clean(text)
+            if (cleaned.isNotEmpty()) m.homework = joinText(m.homework, cleaned)
             m.hwLabelSeen = false
             return
         }
@@ -1001,31 +1086,31 @@ object JournalParser {
         //    Не приклеиваем его сразу: в дереве доступности индексы иногда идут
         //    группой после всех оценок («5», «4», «1», «2»). Тогда пары нужно
         //    восстановить по порядку, иначе вторая оценка получает индекс 1.
-        val bareIndex = bareIndexLine.matchEntire(line)?.groupValues?.getOrNull(1)
+        val bareIndex = bareIndexLine.matchEntire(text)?.groupValues?.getOrNull(1)
         if (bareIndex != null && m.canAcceptBareIndex()) {
             m.addBareIndex(bareIndex)
             return
         }
 
         // 3. Оценка отдельной строкой: «5», «4/5», «зачёт», «5 (2)».
-        val whole = gradeLine.matchEntire(line)
+        val whole = gradeLine.matchEntire(text)
         if (whole != null) {
             addGrade(m, whole.groupValues[1].trim(), whole.groupValues.getOrNull(2).orEmpty())
             return
         }
 
         // 3. Служебная строка: время, кабинет, учитель. Оценка может стоять в ней же.
-        if (applyDetails(line, m)) {
-            addGradeFromTrailing(line, m)
+        if (applyDetails(text, m)) {
+            addGradeFromTrailing(text, m)
             return
         }
 
         // 4. Название урока; оценка в конце строки переезжает в поле grade.
         //    Строку-ярлык «6 урокЛитература» в название не пускаем — иначе в
         //    пункте появлялось «6 урок литература» вместо «Литература».
-        if (isRealSubject(line)) {
-            val (rest, found) = extractGrade(line, m)
-            m.notes += (if (found) rest else line).trim()
+        if (isRealSubject(text)) {
+            val (rest, found) = extractGrade(text, m)
+            m.notes += (if (found) rest else text).trim()
         }
     }
 
@@ -1236,6 +1321,8 @@ object JournalParser {
         var room: String = ""
         var teacher: String = ""
         var homework: String = ""
+        /** Контрольная работа урока — отдельно от домашки и оценки. */
+        var control: String = ""
         /** Оценки урока парами «значение + индекс»: («5», «2»), («4», null). */
         val gradeEntries: MutableList<Pair<String, String?>> = mutableListOf()
         /** Индексы, пришедшие отдельными строками: (сколько оценок уже было, индекс). */
@@ -1317,6 +1404,7 @@ object JournalParser {
                 teacher = teacher,
                 homework = homework,
                 grade = grade,
+                control = control,
                 source = "screen"
             )
         }
@@ -1342,6 +1430,7 @@ object JournalParser {
                 teacher = teacher,
                 homework = homework,
                 grade = grade,
+                control = control,
                 source = "screen"
             )
         }
@@ -1424,6 +1513,14 @@ object JournalParser {
                     existing.grade.isBlank() -> lesson.grade
                     lesson.grade.isBlank() -> existing.grade
                     else -> existing.grade
+                },
+                // Контрольная работа — отдельный чип: при склейке не теряем.
+                control = when {
+                    existing.control.isBlank() -> lesson.control
+                    lesson.control.isBlank() -> existing.control
+                    existing.control.contains(lesson.control) -> existing.control
+                    lesson.control.contains(existing.control) -> lesson.control
+                    else -> joinTextKeepingHomework(existing.control, lesson.control)
                 }
             )
         }
@@ -1465,8 +1562,8 @@ object JournalParser {
 
     /** Склеивает две версии домашки, не повторяя уже присутствующий текст. */
     private fun joinTextKeepingHomework(a: String, b: String): String {
-        val partsA = a.split(';').map { it.trim() }.filter { it.isNotEmpty() }
-        val partsB = b.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val partsA = collapseRepeats(a).split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val partsB = collapseRepeats(b).split(';').map { it.trim() }.filter { it.isNotEmpty() }
         val merged = LinkedHashSet(partsA)
         partsB.forEach { part -> if (merged.none { it.contains(part) || part.contains(it) }) merged.add(part) }
         return merged.joinToString("; ")
@@ -1490,7 +1587,7 @@ object JournalParser {
             t.length >= 3 -> t
             else -> return null
         }
-        return HomeworkNotice(subject = subject, text = text)
+        return HomeworkNotice(subject = subject, text = HomeworkText.clean(text))
     }
 
     private fun clock(h: String, m: String): String =
@@ -1521,6 +1618,23 @@ object JournalParser {
         return if (s.count { it.isLetter() } >= 2) s else ""
     }
 
+    /**
+     * Убирает повтор, пришедший с экрана: дневник иногда отдаёт одну и ту же
+     * домашку дважды («Стр. 135 вопрос 8 письменно, Стр. 135 вопрос 8 письменно»).
+     * Разные задания через запятую остаются: «№ 569, 571».
+     */
+    private fun collapseRepeats(text: String): String {
+        if (text.isBlank()) return text
+        val parts = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val kept = mutableListOf<String>()
+        for (part in parts) {
+            // Повторяться может и соседний кусок, и весь текст целиком.
+            if (kept.any { it.equals(part, ignoreCase = true) }) continue
+            kept.add(part)
+        }
+        return kept.joinToString(", ")
+    }
+
     private fun joinText(a: String, b: String): String =
         if (a.isBlank()) b else if (b.isBlank()) a else "$a; $b"
 }
@@ -1536,6 +1650,8 @@ object JournalParser {
  */
 object SchoolMerger {
 
+    private const val SOURCE_MANUAL = "manual"
+
     fun merge(
         current: SchoolData,
         incoming: SchoolDay,
@@ -1545,44 +1661,117 @@ object SchoolMerger {
         if (incoming.lessons.isEmpty()) return current
 
         val previousAll = current.days[incoming.date]
+        // Ручное расписание — это скелет дня. Его нельзя выбрасывать только
+        // потому, что дневник показывает другие время/предметы: иначе вместе
+        // с ним пропадут и уже подтянутые домашка с оценками.
+        val manualDay = previousAll?.lessons?.any { it.source == SOURCE_MANUAL } == true
         // Если дату на экране определить не удалось, другой день приходит под
         // той же датой, и раньше его уроки прибавлялись к уже прочитанным
         // («8 + 7 = 15»). Несовпадение нескольких уроков на тех же номерах
         // означает новый снимок другого дня: он заменяет день целиком.
-        val previous = previousAll?.takeUnless { looksLikeAnotherDay(it, incoming) }
+        val previous = if (manualDay) previousAll else previousAll?.takeUnless { looksLikeAnotherDay(it, incoming) }
 
         // Index не уникален: при сборке из отдельных узлов несколько уроков
         // получают номер 1. Поэтому склеиваем по СОДЕРЖАНИЮ (время + предмет),
         // а номер считаем производным от порядка.
+        val orderedIncoming = incoming.lessons.sortedBy { it.index }
+        val matchOf = arrayOfNulls<Lesson>(orderedIncoming.size)
+        val usedOld = HashSet<Int>()
+
+        fun oldIndexMatching(predicate: (Lesson) -> Boolean): Int? =
+            previous?.lessons?.indices?.firstOrNull { it !in usedOld && predicate(previous.lessons[it]) }
+
+        orderedIncoming.forEachIndexed { pos, fresh ->
+            val idx = oldIndexMatching { sameSlot(it, fresh) }
+                ?: oldIndexMatching { sameManualSlot(it, fresh) }
+            if (idx != null) {
+                usedOld += idx
+                matchOf[pos] = previous!!.lessons[idx]
+            }
+        }
+
+        // Перенос урока на другое время: предмет тот же, но время изменилось.
+        // Совпадать может только уникальное название — иначе две литературы
+        // в одном дне схлопнулись бы в одну.
+        val unmatchedFresh = orderedIncoming.indices.filter { matchOf[it] == null }
+        for (pos in unmatchedFresh) {
+            val fresh = orderedIncoming[pos]
+            if (fresh.subject.isBlank()) continue
+            val freshCount = unmatchedFresh.count {
+                sameSubject(orderedIncoming[it].subject, fresh.subject)
+            }
+            val oldCandidates = previous?.lessons?.indices
+                ?.filter { it !in usedOld && sameSubject(previous.lessons[it].subject, fresh.subject) }
+                .orEmpty()
+            if (freshCount == 1 && oldCandidates.size == 1) {
+                usedOld += oldCandidates.single()
+                matchOf[pos] = previous!!.lessons[oldCandidates.single()]
+            }
+        }
+
+        // Урок, который был на этом времени раньше, заменён: его больше нет.
+        // Иначе вместе с новым предметом в дне оставался старый.
+        val freshStarts = orderedIncoming.map { it.start }.filter { it.isNotBlank() }.toSet()
+
         val result = ArrayList<Lesson>()
-        incoming.lessons.sortedBy { it.index }.forEach { fresh ->
-            val old = previous?.lessons?.firstOrNull { sameSlot(it, fresh) }
+        orderedIncoming.forEachIndexed { pos, fresh ->
+            val old = matchOf[pos]
             result.add(
-                fresh.copy(
-                    start = fresh.start.ifBlank { old?.start.orEmpty() },
-                    end = fresh.end.ifBlank { old?.end.orEmpty() },
-                    subject = fresh.subject.ifBlank { old?.subject.orEmpty() },
-                    room = fresh.room.ifBlank { old?.room.orEmpty() },
-                    teacher = fresh.teacher.ifBlank { old?.teacher.orEmpty() },
-                    homework = fresh.homework.ifBlank { old?.homework.orEmpty() },
-                    homeworkDue = fresh.homeworkDue.ifBlank { old?.homeworkDue.orEmpty() },
-                    grade = fresh.grade.ifBlank { old?.grade.orEmpty() },
-                    source = source
-                )
+                if (old != null && old.source == SOURCE_MANUAL) {
+                    // Ручной урок остаётся ручным: сохраняем его время и кабинет,
+                    // а из дневника забираем домашку, оценку и официальное
+                    // название предмета. Иначе опечатка с фото («Физка»,
+                    // «История Росссии») так и оставалась бы в расписании.
+                    fresh.copy(
+                        start = old.start.ifBlank { fresh.start },
+                        end = old.end.ifBlank { fresh.end },
+                        subject = fresh.subject.ifBlank { old.subject },
+                        room = old.room.ifBlank { fresh.room },
+                        teacher = old.teacher.ifBlank { fresh.teacher },
+                        homework = fresh.homework.ifBlank { old.homework },
+                        homeworkDue = fresh.homeworkDue.ifBlank { old.homeworkDue },
+                        grade = fresh.grade.ifBlank { old.grade },
+                        control = fresh.control.ifBlank { old.control },
+                        source = SOURCE_MANUAL
+                    )
+                } else {
+                    fresh.copy(
+                        start = fresh.start.ifBlank { old?.start.orEmpty() },
+                        end = fresh.end.ifBlank { old?.end.orEmpty() },
+                        subject = fresh.subject.ifBlank { old?.subject.orEmpty() },
+                        room = fresh.room.ifBlank { old?.room.orEmpty() },
+                        teacher = fresh.teacher.ifBlank { old?.teacher.orEmpty() },
+                        homework = fresh.homework.ifBlank { old?.homework.orEmpty() },
+                        homeworkDue = fresh.homeworkDue.ifBlank { old?.homeworkDue.orEmpty() },
+                        grade = fresh.grade.ifBlank { old?.grade.orEmpty() },
+                        control = fresh.control.ifBlank { old?.control.orEmpty() },
+                        source = source
+                    )
+                }
             )
         }
 
         // Уроки, которых на этом скрине не было, но которые были раньше, сохраняем —
         // экран может быть прокручен не целиком. Фантом без названия («Урок»)
         // не сохраняем: иначе он живёт в кеше и собирает в себя чужую домашку.
-        previous?.lessons?.forEach { old ->
-            if (isPhantom(old)) return@forEach
-            if (result.none { sameSlot(it, old) }) result.add(old)
+        previous?.lessons?.forEachIndexed { i, old ->
+            if (i in usedOld) return@forEachIndexed
+            if (isPhantom(old)) return@forEachIndexed
+            if (old.start.isNotBlank() && old.start in freshStarts) {
+                // На этом времени экран показал другой предмет — старый урок
+                // заменён и оставаться в дне не должен. Это касается и ручного
+                // дня: если в нём записана «Химия» на 08:00, а дневник говорит
+                // «Физика», права школа, а не опечатка.
+                return@forEachIndexed
+            }
+            if (result.none { sameSlot(it, old) || (old.source == SOURCE_MANUAL && sameManualSlot(old, it)) }) {
+                result.add(old)
+            }
         }
 
         val ordered = JournalParser.dedupe(result)
             .filterNot { isPhantom(it) }
-            .sortedWith(compareBy({ it.start.ifBlank { "99:99" } }, { it.subject }))
+            .sortedWith(compareBy({ it.start.ifBlank { "99:99" } }, { it.index }, { it.subject }))
             .mapIndexed { i, lesson -> lesson.copy(index = i + 1) }
 
         val day = SchoolDay(date = incoming.date, lessons = ordered, updatedAt = now)
@@ -1650,6 +1839,115 @@ object SchoolMerger {
     }
 
     /**
+     * Совпадение ручного урока с уроком из дневника.
+     *
+     * В ручном расписании время могло быть записано иначе (или не записано
+     * совсем), поэтому кроме точного слота пробуем номер урока и предмет.
+     * Это нужно, чтобы домашка и оценки из дневника попадали в уже созданный
+     * вручную день, а не создавали второй такой же урок.
+     */
+    private fun sameManualSlot(old: Lesson, fresh: Lesson): Boolean {
+        if (old.source != SOURCE_MANUAL) return false
+        // Сверка по символам: названия в дневнике и в ручном расписании
+        // могут отличаться мелочами («группа Ивановой ЛК» и «Ивановой ЛК»).
+        val subjectMatches = old.subject.isNotBlank() && fresh.subject.isNotBlank() &&
+            (sameSubject(old.subject, fresh.subject) ||
+                ScheduleMatcher.similar(old.subject, fresh.subject))
+        val indexMatches = old.index > 0 && fresh.index > 0 && old.index == fresh.index
+        val timeMatches = old.start.isNotBlank() && fresh.start.isNotBlank() && old.start == fresh.start
+        val timeClose = old.start.isNotBlank() && fresh.start.isNotBlank() &&
+            abs(minutesOf(old.start) - minutesOf(fresh.start)) <= 10
+
+        // Не переносим данные между разными предметами: если оба предмета известны
+        // и не похожи, совпадение по номеру/времени не считается.
+        if (!subjectMatches && old.subject.isNotBlank() && fresh.subject.isNotBlank()) return false
+        if (indexMatches || timeMatches || timeClose) return true
+        // Если время в ручном уроке не заполнено, предмет — единственный ориентир.
+        return subjectMatches && (old.start.isBlank() || fresh.start.isBlank())
+    }
+
+    private fun minutesOf(time: String): Int {
+        val parts = time.split(':')
+        val hours = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val minutes = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return hours * 60 + minutes
+    }
+
+    /**
+     * Сохраняет расписание, введённое вручную.
+     *
+     * Ручной день заменяет уроки этого дня, но не стирает домашку и оценки,
+     * которые уже были получены из дневника: они переносятся на совпавшие
+     * по предмету/времени уроки. Так ручное расписание работает как скелет,
+     * который дневник постепенно заполняет.
+     */
+    fun upsertManual(
+        current: SchoolData,
+        day: SchoolDay,
+        now: Long = System.currentTimeMillis()
+    ): SchoolData {
+        if (day.lessons.isEmpty()) return removeDay(current, day.date, now)
+
+        val previous = current.days[day.date]?.lessons.orEmpty()
+        val usedOld = HashSet<Int>()
+
+        val lessons = day.lessons
+            .sortedBy { it.index }
+            .mapIndexed { i, manual ->
+                val oldIndex = previous.indices.firstOrNull { index ->
+                    index !in usedOld && (
+                        sameSlot(previous[index], manual) ||
+                            sameSubject(previous[index].subject, manual.subject) ||
+                            ScheduleMatcher.similar(previous[index].subject, manual.subject) ||
+                            (previous[index].index > 0 && previous[index].index == manual.index &&
+                                (previous[index].subject.isBlank() || manual.subject.isBlank() ||
+                                    sameSubject(previous[index].subject, manual.subject) ||
+                                    ScheduleMatcher.similar(previous[index].subject, manual.subject)))
+                        )
+                }
+                if (oldIndex != null) usedOld.add(oldIndex)
+                val old = oldIndex?.let { previous[it] }
+
+                manual.copy(
+                    index = if (manual.index > 0) manual.index else i + 1,
+                    start = manual.start.ifBlank { old?.start.orEmpty() },
+                    end = manual.end.ifBlank { old?.end.orEmpty() },
+                    subject = manual.subject.ifBlank { old?.subject.orEmpty() },
+                    room = manual.room.ifBlank { old?.room.orEmpty() },
+                    teacher = manual.teacher.ifBlank { old?.teacher.orEmpty() },
+                    homework = manual.homework.ifBlank { old?.homework.orEmpty() },
+                    homeworkDue = manual.homeworkDue.ifBlank { old?.homeworkDue.orEmpty() },
+                    grade = manual.grade.ifBlank { old?.grade.orEmpty() },
+                    control = manual.control.ifBlank { old?.control.orEmpty() },
+                    source = SOURCE_MANUAL
+                )
+            }
+            .sortedWith(compareBy({ it.start.ifBlank { "99:99" } }, { it.index }))
+            .mapIndexed { i, lesson -> lesson.copy(index = i + 1) }
+
+        val updated = SchoolDay(date = day.date, lessons = lessons, updatedAt = now)
+        return current.copy(
+            days = current.days + (day.date to updated),
+            updatedAt = now,
+            source = SOURCE_MANUAL
+        )
+    }
+
+    /** Удаляет день целиком — например, если ручное расписание ввели не туда. */
+    fun removeDay(
+        current: SchoolData,
+        date: String,
+        now: Long = System.currentTimeMillis()
+    ): SchoolData {
+        if (date !in current.days) return current
+        return current.copy(
+            days = current.days - date,
+            updatedAt = now,
+            source = SOURCE_MANUAL
+        )
+    }
+
+    /**
      * Прикрепляет домашку из уведомления к подходящему уроку.
      * Если предмет не угадывается — кладём в первый урок без домашки.
      */
@@ -1664,6 +1962,7 @@ object SchoolMerger {
         if (day.lessons.isEmpty()) return current
 
         val target = day.lessons.firstOrNull { l -> sameSubject(l.subject, subjectHint) }
+            ?: day.lessons.firstOrNull { ScheduleMatcher.similar(it.subject, subjectHint) }
             ?: day.lessons.firstOrNull { it.homework.isBlank() }
 
         if (target == null) return current

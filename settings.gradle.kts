@@ -10,6 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Tesseract4Android (распознавание фото) публикуется только на JitPack.
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

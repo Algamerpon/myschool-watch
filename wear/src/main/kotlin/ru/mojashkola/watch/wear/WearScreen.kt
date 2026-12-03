@@ -90,12 +90,13 @@ import kotlin.math.sqrt
  * открытии. Без этого Samsung Galaxy Watch не реагирует на вращение рамки.
  */
 /** Экраны приложения: расписание, настройки и выбор цвета. */
-private enum class Page { SCHEDULE, SETTINGS, ACCENT_COLOR, GRADE_COLOR, HOMEWORK_COLOR, NUMBER_COLOR }
+private enum class Page { SCHEDULE, SETTINGS, ACCENT_COLOR, GRADE_COLOR, HOMEWORK_COLOR, CONTROL_COLOR, NUMBER_COLOR }
 
 private fun pageFor(target: WatchSettings.ColorTarget): Page = when (target) {
     WatchSettings.ColorTarget.ACCENT -> Page.ACCENT_COLOR
     WatchSettings.ColorTarget.GRADE -> Page.GRADE_COLOR
     WatchSettings.ColorTarget.HOMEWORK -> Page.HOMEWORK_COLOR
+    WatchSettings.ColorTarget.CONTROL -> Page.CONTROL_COLOR
     WatchSettings.ColorTarget.NUMBER -> Page.NUMBER_COLOR
 }
 
@@ -103,6 +104,7 @@ private fun colorTitle(target: WatchSettings.ColorTarget): String = when (target
     WatchSettings.ColorTarget.ACCENT -> "Цвет интерфейса"
     WatchSettings.ColorTarget.GRADE -> "Цвет оценок"
     WatchSettings.ColorTarget.HOMEWORK -> "Цвет домашки"
+    WatchSettings.ColorTarget.CONTROL -> "Цвет контрольных работ"
     WatchSettings.ColorTarget.NUMBER -> "Цвет номеров"
 }
 
@@ -110,6 +112,7 @@ private fun WatchPalette.colorOf(target: WatchSettings.ColorTarget): Color = whe
     WatchSettings.ColorTarget.ACCENT -> accent
     WatchSettings.ColorTarget.GRADE -> grade
     WatchSettings.ColorTarget.HOMEWORK -> homework
+    WatchSettings.ColorTarget.CONTROL -> control
     WatchSettings.ColorTarget.NUMBER -> number
 }
 
@@ -175,6 +178,7 @@ fun WearScreen(
             val target = when (page) {
                 Page.ACCENT_COLOR -> WatchSettings.ColorTarget.ACCENT
                 Page.HOMEWORK_COLOR -> WatchSettings.ColorTarget.HOMEWORK
+                Page.CONTROL_COLOR -> WatchSettings.ColorTarget.CONTROL
                 Page.NUMBER_COLOR -> WatchSettings.ColorTarget.NUMBER
                 else -> WatchSettings.ColorTarget.GRADE
             }
@@ -385,6 +389,34 @@ private fun LessonCard(lesson: Lesson, palette: WatchPalette, settings: WatchSet
             if (settings.showGrades && lesson.hasGrade) {
                 Spacer(Modifier.width(6.dp))
                 GradeBadge(grade = lesson.grade, palette = palette)
+            }
+        }
+
+        if (lesson.hasControl) {
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.controlSoft)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "КР",
+                        color = palette.control,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = lesson.control,
+                    modifier = Modifier.weight(1f),
+                    color = palette.control,
+                    fontSize = 10.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -892,6 +924,14 @@ private fun SettingsScreen(
                     custom = settings.homeworkColor != null,
                     palette = palette
                 ) { onOpenColor(WatchSettings.ColorTarget.HOMEWORK) }
+            }
+            item {
+                ColorRow(
+                    title = "Контрольные работы",
+                    color = palette.control,
+                    custom = settings.controlColor != null,
+                    palette = palette
+                ) { onOpenColor(WatchSettings.ColorTarget.CONTROL) }
             }
             item {
                 ColorRow(

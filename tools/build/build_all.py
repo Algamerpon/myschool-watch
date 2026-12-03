@@ -3,14 +3,15 @@
 
 Режимы:
   python build_all.py test     — только юнит-тесты парсера (быстрая проверка)
-  python build_all.py apk      — тесты + debug APK для телефона и часов
+  python build_all.py apk      — тесты + debug APK телефона и часов
+  python build_all.py release  — тесты + release APK телефона и часов
 """
 import os
 import shutil
 import subprocess
 import sys
 import time
-# Корень проекта — на два уровня выше tools/build, без личных путей.
+
 WORKSPACE_PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV = os.path.join(os.environ["TEMP"], "myschool-build")
 BUILD = os.path.join(ENV, "build")
@@ -59,6 +60,13 @@ def force_rmtree(path):
         print(f"не удалось удалить {path} ({last}); переименовано в {trash}", flush=True)
     except OSError:
         raise last
+
+
+def ensure_tessdata():
+    """Русский язык для Tesseract весит мегабайты и в git не лежит."""
+    sys.path.insert(0, os.path.join(WORKSPACE_PROJECT, "tools", "build"))
+    import fetch_tessdata
+    fetch_tessdata.main()
 
 
 def sync_sources():
@@ -126,9 +134,8 @@ RELEASE_APK_SOURCES = {
 OUT = os.path.join(ENV, "out")
 
 
-def collect_apks(sources=None):
+def collect_apks(sources):
     """Копирует готовые APK в ENV/out — эта папка не пересоздаётся при синхронизации."""
-    sources = sources or APK_SOURCES
     os.makedirs(OUT, exist_ok=True)
     found = []
     for name, src in sources.items():
@@ -147,7 +154,6 @@ def collect_apks(sources=None):
 if __name__ == "__main__":
     os.makedirs(BUILD, exist_ok=True)
     mode = sys.argv[1] if len(sys.argv) > 1 else "test"
-    tasks = ["--version"] if mode == "version" else ["--version"]
     if mode == "version":
         sys.exit(run_gradle(["--version"], timeout=600))
     if mode == "test":
@@ -155,14 +161,16 @@ if __name__ == "__main__":
         write_local_properties()
         sys.exit(run_gradle([":shared:testDebugUnitTest"], timeout=2400))
     if mode == "apk":
+        ensure_tessdata()
         sync_sources()
         write_local_properties()
         rc = run_gradle([":shared:testDebugUnitTest", ":app:assembleDebug", ":wear:assembleDebug"],
                         timeout=3600)
         if rc == 0:
-            collect_apks()
+            collect_apks(APK_SOURCES)
         sys.exit(rc)
     if mode == "release":
+        ensure_tessdata()
         sync_sources()
         write_local_properties()
         rc = run_gradle([":shared:testDebugUnitTest", ":app:assembleRelease", ":wear:assembleRelease"],

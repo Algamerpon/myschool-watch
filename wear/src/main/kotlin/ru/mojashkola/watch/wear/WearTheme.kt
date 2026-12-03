@@ -36,6 +36,8 @@ data class WatchPalette(
     val homeworkSoft: Color,
     val grade: Color,
     val gradeSoft: Color,
+    val control: Color,
+    val controlSoft: Color,
     val switchOff: Color,
     val switchKnob: Color
 )
@@ -46,6 +48,7 @@ fun paletteFor(settings: WatchSettings.Settings): WatchPalette {
     val accent = settings.accentColor?.let { Color(it) }
     val grade = settings.gradeColor?.let { Color(it) }
     val homework = settings.homeworkColor?.let { Color(it) }
+    val control = settings.controlColor?.let { Color(it) }
     val number = settings.numberColor?.let { Color(it) }
 
     return base.copy(
@@ -55,6 +58,8 @@ fun paletteFor(settings: WatchSettings.Settings): WatchPalette {
         onAccent = accent?.let { if (it.luminance() > 0.45f) Color(0xFF04121C) else Color.White } ?: base.onAccent,
         grade = grade ?: base.grade,
         gradeSoft = grade?.let { base.tint(it) } ?: base.gradeSoft,
+        control = control ?: base.control,
+        controlSoft = control?.let { base.tint(it) } ?: base.controlSoft,
         homework = homework ?: base.homework,
         homeworkSoft = homework?.let { base.tint(it) } ?: base.homeworkSoft,
         number = number ?: base.number,
@@ -88,6 +93,8 @@ private fun basePalette(theme: WatchSettings.Theme): WatchPalette = when (theme)
         homeworkSoft = Color(0xFF33290F),
         grade = Color(0xFF68E08C),
         gradeSoft = Color(0xFF12291A),
+        control = Color(0xFFFF5C5C),
+        controlSoft = Color(0xFF3B1B1B),
         switchOff = Color(0xFF2A2E39),
         switchKnob = Color(0xFF8B93A1)
     )
@@ -110,6 +117,8 @@ private fun basePalette(theme: WatchSettings.Theme): WatchPalette = when (theme)
         homeworkSoft = Color(0xFFFDF0D5),
         grade = Color(0xFF15803D),
         gradeSoft = Color(0xFFDCF3E3),
+        control = Color(0xFFD32F2F),
+        controlSoft = Color(0xFFFBE3E3),
         switchOff = Color(0xFFCBD2DE),
         switchKnob = Color(0xFFFFFFFF)
     )

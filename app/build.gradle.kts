@@ -11,13 +11,23 @@ android {
         applicationId = "ru.mojashkola.watch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.2.0"
+
+        // Автообновление через GitHub Releases: приложение скачивает свой APK
+        // из последнего релиза.
+        buildConfigField("String", "UPDATE_APK", "\"app-release.apk\"")
+
+        ndk {
+            // Распознавание фото нужно только телефону и эмулятору:
+            // старый 32-битный x86 в APK не тянем.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     buildTypes {
         release {
-            // Для личных сборок и GitHub-релиза подписываем debug-ключом.
+            // Для GitHub-релиза подписываем debug-ключом.
             // Для магазина замените на собственный keystore.
             signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
@@ -39,6 +49,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {
@@ -64,6 +75,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
+
+    // Распознавание расписания с фото (Tesseract).
+    // Русский язык лежит в src/main/assets/tessdata/rus.traineddata.
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

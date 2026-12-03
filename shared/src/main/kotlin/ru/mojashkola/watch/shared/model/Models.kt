@@ -17,6 +17,8 @@ data class Lesson(
     val homework: String = "",
     val homeworkDue: String = "",
     val grade: String = "",
+    /** Контрольная работа: «Контрольная работа», «Диктант», «Зачёт». */
+    val control: String = "",
     val source: String = ""
 ) {
     val timeLabel: String
@@ -31,6 +33,9 @@ data class Lesson(
 
     val hasGrade: Boolean
         get() = grade.isNotBlank()
+
+    val hasControl: Boolean
+        get() = control.isNotBlank()
 }
 
 /** Учебный день. Ключ в [SchoolData.days] — ISO-дата, например 2026-11-30. */
@@ -41,6 +46,10 @@ data class SchoolDay(
 ) {
     val hasHomework: Boolean
         get() = lessons.any { it.hasHomework }
+
+    /** Сколько уроков несут хоть какие-то данные из дневника (ДЗ, оценка, контрольная). */
+    val withData: Int
+        get() = lessons.count { it.hasHomework || it.hasGrade || it.hasControl }
 }
 
 /** Всё, что приложение знает о школьнике. Это же и есть payload для часов. */

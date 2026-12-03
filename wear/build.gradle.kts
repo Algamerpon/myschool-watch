@@ -11,8 +11,8 @@ android {
         applicationId = "ru.mojashkola.watch"
         minSdk = 30
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.1.0"
+        versionCode = 9
+        versionName = "1.2.0"
     }
 
     buildTypes {

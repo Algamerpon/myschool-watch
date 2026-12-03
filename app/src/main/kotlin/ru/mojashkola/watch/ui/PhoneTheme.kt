@@ -27,6 +27,8 @@ data class PhonePalette(
     val homeworkSoft: Color,
     val grade: Color,
     val gradeSoft: Color,
+    val control: Color,
+    val controlSoft: Color,
     val switchOff: Color,
     val switchKnob: Color
 )
@@ -36,6 +38,7 @@ fun paletteFor(settings: PhoneSettings.Settings): PhonePalette {
     val accent = settings.accentColor?.let { Color(it) }
     val grade = settings.gradeColor?.let { Color(it) }
     val homework = settings.homeworkColor?.let { Color(it) }
+    val control = settings.controlColor?.let { Color(it) }
     val number = settings.numberColor?.let { Color(it) }
 
     return base.copy(
@@ -48,6 +51,8 @@ fun paletteFor(settings: PhoneSettings.Settings): PhonePalette {
         numberSoft = number?.let { base.tint(it) } ?: base.numberSoft,
         grade = grade ?: base.grade,
         gradeSoft = grade?.let { base.tint(it) } ?: base.gradeSoft,
+        control = control ?: base.control,
+        controlSoft = control?.let { base.tint(it) } ?: base.controlSoft,
         homework = homework ?: base.homework,
         homeworkSoft = homework?.let { base.tint(it) } ?: base.homeworkSoft
     )
@@ -74,6 +79,8 @@ private fun basePalette(theme: PhoneSettings.Theme): PhonePalette = when (theme)
         homeworkSoft = Color(0xFF33290F),
         grade = Color(0xFF68E08C),
         gradeSoft = Color(0xFF12291A),
+        control = Color(0xFFFF5C5C),
+        controlSoft = Color(0xFF3B1B1B),
         switchOff = Color(0xFF2A2E39),
         switchKnob = Color(0xFF8B93A1)
     )
@@ -95,6 +102,8 @@ private fun basePalette(theme: PhoneSettings.Theme): PhonePalette = when (theme)
         homeworkSoft = Color(0xFFFDF0D5),
         grade = Color(0xFF15803D),
         gradeSoft = Color(0xFFDCF3E3),
+        control = Color(0xFFD32F2F),
+        controlSoft = Color(0xFFFBE3E3),
         switchOff = Color(0xFFCBD2DE),
         switchKnob = Color(0xFFFFFFFF)
     )

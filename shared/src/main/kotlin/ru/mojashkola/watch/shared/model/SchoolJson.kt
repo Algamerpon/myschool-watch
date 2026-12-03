@@ -2,6 +2,7 @@ package ru.mojashkola.watch.shared.model
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import ru.mojashkola.watch.shared.parse.HomeworkText
 
 /** Единый формат обмена телефон <-> часы. Никаких зависимостей, кроме Gson. */
 object SchoolJson {
@@ -43,9 +44,10 @@ object SchoolJson {
                             subject = l.subject.orEmpty(),
                             room = l.room.orEmpty(),
                             teacher = l.teacher.orEmpty(),
-                            homework = l.homework.orEmpty(),
+                            homework = HomeworkText.clean(l.homework.orEmpty()),
                             homeworkDue = l.homeworkDue.orEmpty(),
                             grade = l.grade.orEmpty(),
+                            control = l.control.orEmpty(),
                             source = l.source.orEmpty()
                         )
                     }

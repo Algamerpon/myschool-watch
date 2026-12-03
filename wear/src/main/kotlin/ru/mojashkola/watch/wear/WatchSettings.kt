@@ -17,7 +17,7 @@ object WatchSettings {
     enum class Theme { DARK, LIGHT }
 
     /** Что именно перекрашиваем. */
-    enum class ColorTarget { ACCENT, GRADE, HOMEWORK, NUMBER }
+    enum class ColorTarget { ACCENT, GRADE, HOMEWORK, CONTROL, NUMBER }
 
     /**
      * Форма экрана.
@@ -41,12 +41,14 @@ object WatchSettings {
         val accentColor: Int? = null,
         val gradeColor: Int? = null,
         val homeworkColor: Int? = null,
+        val controlColor: Int? = null,
         val numberColor: Int? = null
     ) {
         fun colorFor(target: ColorTarget): Int? = when (target) {
             ColorTarget.ACCENT -> accentColor
             ColorTarget.GRADE -> gradeColor
             ColorTarget.HOMEWORK -> homeworkColor
+            ColorTarget.CONTROL -> controlColor
             ColorTarget.NUMBER -> numberColor
         }
 
@@ -54,6 +56,7 @@ object WatchSettings {
             ColorTarget.ACCENT -> copy(accentColor = argb)
             ColorTarget.GRADE -> copy(gradeColor = argb)
             ColorTarget.HOMEWORK -> copy(homeworkColor = argb)
+            ColorTarget.CONTROL -> copy(controlColor = argb)
             ColorTarget.NUMBER -> copy(numberColor = argb)
         }
     }
@@ -69,6 +72,7 @@ object WatchSettings {
     private const val KEY_ACCENT_COLOR = "accent_color"
     private const val KEY_GRADE_COLOR = "grade_color"
     private const val KEY_HOMEWORK_COLOR = "homework_color"
+    private const val KEY_CONTROL_COLOR = "control_color"
     private const val KEY_NUMBER_COLOR = "number_color"
 
     private val _settings = MutableStateFlow(Settings())
@@ -100,6 +104,7 @@ object WatchSettings {
                 accentColor = prefs.getInt(KEY_ACCENT_COLOR, 0).takeIf { it != 0 },
                 gradeColor = prefs.getInt(KEY_GRADE_COLOR, 0).takeIf { it != 0 },
                 homeworkColor = prefs.getInt(KEY_HOMEWORK_COLOR, 0).takeIf { it != 0 },
+                controlColor = prefs.getInt(KEY_CONTROL_COLOR, 0).takeIf { it != 0 },
                 numberColor = prefs.getInt(KEY_NUMBER_COLOR, 0).takeIf { it != 0 }
             )
             // Модель опознали — сразу фиксируем, чтобы пункт не пропал при
@@ -151,6 +156,7 @@ object WatchSettings {
             .putInt(KEY_ACCENT_COLOR, settings.accentColor ?: 0)
             .putInt(KEY_GRADE_COLOR, settings.gradeColor ?: 0)
             .putInt(KEY_HOMEWORK_COLOR, settings.homeworkColor ?: 0)
+            .putInt(KEY_CONTROL_COLOR, settings.controlColor ?: 0)
             .putInt(KEY_NUMBER_COLOR, settings.numberColor ?: 0)
             .apply()
         _settings.value = settings

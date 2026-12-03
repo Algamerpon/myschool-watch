@@ -1,5 +1,6 @@
 package ru.mojashkola.watch.ui
 
+import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -31,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,10 +60,13 @@ import ru.mojashkola.watch.collect.CollectorStatus
 import ru.mojashkola.watch.collect.Diagnostics
 import ru.mojashkola.watch.shared.model.Lesson
 import ru.mojashkola.watch.shared.model.SchoolData
+import ru.mojashkola.watch.shared.model.SchoolDay
+import ru.mojashkola.watch.shared.parse.ManualScheduleParser
 import ru.mojashkola.watch.shared.update.AppUpdater
 import ru.mojashkola.watch.shared.update.UpdateState
 import ru.mojashkola.watch.shared.util.Dates
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -72,12 +78,15 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Экраны телефона: расписание, настройки и выбор цвета. */
-private enum class Page { MAIN, SETTINGS, ACCENT_COLOR, GRADE_COLOR, HOMEWORK_COLOR, NUMBER_COLOR }
+private enum class Page {
+    MAIN, SETTINGS, MANUAL, ACCENT_COLOR, GRADE_COLOR, HOMEWORK_COLOR, CONTROL_COLOR, NUMBER_COLOR
+}
 
 private fun pageFor(target: PhoneSettings.ColorTarget): Page = when (target) {
     PhoneSettings.ColorTarget.ACCENT -> Page.ACCENT_COLOR
     PhoneSettings.ColorTarget.GRADE -> Page.GRADE_COLOR
     PhoneSettings.ColorTarget.HOMEWORK -> Page.HOMEWORK_COLOR
+    PhoneSettings.ColorTarget.CONTROL -> Page.CONTROL_COLOR
     PhoneSettings.ColorTarget.NUMBER -> Page.NUMBER_COLOR
 }
 
@@ -85,6 +94,7 @@ private fun colorTitle(target: PhoneSettings.ColorTarget): String = when (target
     PhoneSettings.ColorTarget.ACCENT -> "Цвет интерфейса"
     PhoneSettings.ColorTarget.GRADE -> "Цвет оценок"
     PhoneSettings.ColorTarget.HOMEWORK -> "Цвет домашки"
+    PhoneSettings.ColorTarget.CONTROL -> "Цвет контрольных работ"
     PhoneSettings.ColorTarget.NUMBER -> "Цвет номеров"
 }
 
@@ -92,6 +102,7 @@ private fun PhonePalette.colorOf(target: PhoneSettings.ColorTarget): Color = whe
     PhoneSettings.ColorTarget.ACCENT -> accent
     PhoneSettings.ColorTarget.GRADE -> grade
     PhoneSettings.ColorTarget.HOMEWORK -> homework
+    PhoneSettings.ColorTarget.CONTROL -> control
     PhoneSettings.ColorTarget.NUMBER -> number
 }
 
@@ -114,14 +125,21 @@ fun MainScreen(
     updateState: UpdateState,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
-    onInstallUpdate: () -> Unit
+    onInstallUpdate: () -> Unit,
+    onSaveManualDay: (SchoolDay) -> Unit,
+    onDeleteDay: (String) -> Unit,
+    onVerifyDay: (SchoolDay) -> SchoolDay?
 ) {
     val palette = paletteFor(settings)
     var pageName by rememberSaveable { mutableStateOf(Page.MAIN.name) }
+    var manualDate by rememberSaveable { mutableStateOf(Dates.todayIso()) }
     val page = Page.valueOf(pageName)
 
     BackHandler(enabled = page != Page.MAIN) {
-        pageName = if (page == Page.SETTINGS) Page.MAIN.name else Page.SETTINGS.name
+        pageName = when (page) {
+            Page.SETTINGS, Page.MANUAL -> Page.MAIN.name
+            else -> Page.SETTINGS.name
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
@@ -145,7 +163,27 @@ fun MainScreen(
                 onCheckUpdate = onCheckUpdate,
                 onDownloadUpdate = onDownloadUpdate,
                 onInstallUpdate = onInstallUpdate,
-                onOpenSettings = { pageName = Page.SETTINGS.name }
+                onOpenSettings = { pageName = Page.SETTINGS.name },
+                onOpenManual = { date ->
+                    manualDate = date
+                    pageName = Page.MANUAL.name
+                }
+            )
+
+            Page.MANUAL -> ManualSchedulePage(
+                data = data,
+                initialDate = manualDate,
+                palette = palette,
+                onVerifyDay = onVerifyDay,
+                onSave = { day ->
+                    onSaveManualDay(day)
+                    pageName = Page.MAIN.name
+                },
+                onDelete = { date ->
+                    onDeleteDay(date)
+                    pageName = Page.MAIN.name
+                },
+                onBack = { pageName = Page.MAIN.name }
             )
 
             Page.SETTINGS -> SettingsPage(
@@ -164,6 +202,7 @@ fun MainScreen(
                 val target = when (page) {
                     Page.ACCENT_COLOR -> PhoneSettings.ColorTarget.ACCENT
                     Page.HOMEWORK_COLOR -> PhoneSettings.ColorTarget.HOMEWORK
+                    Page.CONTROL_COLOR -> PhoneSettings.ColorTarget.CONTROL
                     Page.NUMBER_COLOR -> PhoneSettings.ColorTarget.NUMBER
                     else -> PhoneSettings.ColorTarget.GRADE
                 }
@@ -204,7 +243,8 @@ private fun MainPage(
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenManual: (String) -> Unit
 ) {
     val today = Dates.todayIso()
     // Показываем день, который прочитан с экрана дневника последним, а не
@@ -321,6 +361,30 @@ private fun MainPage(
                     Spacer(Modifier.height(8.dp))
                     Text(message, color = palette.accent, fontSize = 11.sp)
                 }
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                Text("Расписание вручную", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Если дневник не читается, впишите уроки сами. Дата не даст " +
+                        "перепутать дни, а домашка и оценки из дневника подтянутся " +
+                        "к совпавшим урокам.",
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    text = if (day != null && day.lessons.isNotEmpty()) {
+                        "Изменить расписание на этот день"
+                    } else {
+                        "Заполнить расписание вручную"
+                    },
+                    palette = palette,
+                    onClick = { onOpenManual(shownDate) }
+                )
             }
         }
 
@@ -462,6 +526,25 @@ private fun LessonCard(lesson: Lesson, palette: PhonePalette, settings: PhoneSet
             }
         }
 
+        if (lesson.hasControl) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.controlSoft)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = lesson.control,
+                    color = palette.control,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         if (settings.showHomework && lesson.hasHomework) {
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -591,6 +674,360 @@ private fun DiagnosticsBlock(data: SchoolData, palette: PhonePalette) {
 // --- Настройки ------------------------------------------------------------
 
 @Composable
+private fun ManualSchedulePage(
+    data: SchoolData,
+    initialDate: String,
+    palette: PhonePalette,
+    onSave: (SchoolDay) -> Unit,
+    onDelete: (String) -> Unit,
+    onVerifyDay: (SchoolDay) -> SchoolDay?,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedDate by rememberSaveable(initialDate) { mutableStateOf(initialDate) }
+    var dateText by rememberSaveable(initialDate) { mutableStateOf(displayDate(initialDate)) }
+    var scheduleText by rememberSaveable(initialDate) {
+        mutableStateOf(dayToText(data.day(initialDate)))
+    }
+    var dateError by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    var verifyMessage by remember { mutableStateOf("") }
+
+    fun setDate(iso: String) {
+        selectedDate = iso
+        dateText = displayDate(iso)
+        dateError = false
+        confirmDelete = false
+        verifyMessage = ""
+        scheduleText = dayToText(data.day(iso))
+    }
+
+    fun openDatePicker() {
+        val base = runCatching { LocalDate.parse(selectedDate) }.getOrElse { LocalDate.now() }
+        DatePickerDialog(
+            context,
+            { _, year, month, day -> setDate(LocalDate.of(year, month + 1, day).toString()) },
+            base.year,
+            base.monthValue - 1,
+            base.dayOfMonth
+        ).show()
+    }
+
+    val parsed = remember(scheduleText, selectedDate) {
+        runCatching { ManualScheduleParser.parse(scheduleText, selectedDate) }
+            .getOrElse { SchoolDay(date = selectedDate) }
+    }
+    val existing = data.day(selectedDate)
+
+    /** Сверка с «Моей школой»: уроки сравниваются по символам. */
+    fun verify() {
+        val current = parsed.copy(date = selectedDate)
+        val checked = onVerifyDay(current)
+        if (checked == null) {
+            verifyMessage =
+                "Дневник ещё не прочитан: откройте «Мою школу», полистайте дневник и сверьте снова."
+            return
+        }
+        // Сверенный день сразу сохраняем: иначе домашка, оценки и контрольные
+        // остаются только в тексте и пропадают при следующем открытии страницы.
+        onSave(checked.copy(date = selectedDate))
+        val filled = checked.withData
+        if (filled == 0) {
+            verifyMessage = "Совпадений не нашлось: дневник не про эти уроки."
+            return
+        }
+        scheduleText = dayToText(checked)
+        verifyMessage = buildString {
+            append("Из дневника подставлено: ")
+            append(filled).append(" ").append(lessonsWord(filled))
+            val details = listOfNotNull(
+                checked.lessons.count { it.hasHomework }
+                    .takeIf { it > 0 }?.let { "ДЗ у $it" },
+                checked.lessons.count { it.hasGrade }
+                    .takeIf { it > 0 }?.let { "оценки у $it" },
+                checked.lessons.count { it.hasControl }
+                    .takeIf { it > 0 }?.let { "контрольные у $it" }
+            )
+            if (details.isNotEmpty()) append(" · ").append(details.joinToString(", "))
+            append('.')
+        }
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = palette.primary,
+        unfocusedTextColor = palette.primary,
+        focusedContainerColor = palette.pill,
+        unfocusedContainerColor = palette.pill,
+        cursorColor = palette.accent,
+        focusedBorderColor = palette.accent,
+        unfocusedBorderColor = palette.cardBorder,
+        errorBorderColor = palette.grade,
+        focusedLabelColor = palette.accent,
+        unfocusedLabelColor = palette.secondary,
+        focusedPlaceholderColor = palette.secondary,
+        unfocusedPlaceholderColor = palette.secondary
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Column {
+                PillButton(text = "‹ Назад", palette = palette, onClick = onBack)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Расписание вручную",
+                    color = palette.primary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "дата и уроки этого дня",
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                Text("Дата", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Расписание сохранится именно на этот день и не смешается с другими.",
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = dateText,
+                    onValueChange = { input ->
+                        dateText = input
+                        val iso = parseDisplayDate(input)
+                        dateError = iso == null
+                        if (iso != null && iso != selectedDate) {
+                            selectedDate = iso
+                            confirmDelete = false
+                            scheduleText = dayToText(data.day(iso))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = dateError,
+                    label = { Text("ДД.ММ.ГГГГ") },
+                    placeholder = { Text("03.12.2026") },
+                    colors = fieldColors
+                )
+                if (dateError) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Дата в формате ДД.ММ.ГГГГ, например 03.12.2026",
+                        color = palette.grade,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(text = "Сегодня", palette = palette) { setDate(Dates.todayIso()) }
+                    PillButton(text = "Завтра", palette = palette) { setDate(Dates.tomorrowIso()) }
+                    PillButton(text = "Выбрать", palette = palette) { openDatePicker() }
+                }
+            }
+        }
+
+        // Загрузка расписания фото: каждый квадратик дневника — один урок.
+        photoScheduleSection(palette) { text -> scheduleText = text }
+
+        item {
+            Pane(palette = palette) {
+                Text("Уроки", color = palette.primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "По одному уроку в строке. Можно вставить текст из дневника " +
+                        "или таблицу с разделителями «|».",
+                    color = palette.secondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = scheduleText,
+                    onValueChange = { scheduleText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 8,
+                    maxLines = 18,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = palette.primary,
+                        fontSize = 13.sp
+                    ),
+                    placeholder = {
+                        Text(
+                            "1 урок, 08:30 – 09:15, каб. 12, Алгебра\n" +
+                                "2 урок, 09:25 – 10:10, каб. 12, Геометрия",
+                            color = palette.secondary,
+                            fontSize = 12.sp
+                        )
+                    },
+                    colors = fieldColors
+                )
+                Spacer(Modifier.height(8.dp))
+                GhostButton(
+                    text = "Сверить с «Моей школой»",
+                    palette = palette,
+                    onClick = { verify() }
+                )
+                if (verifyMessage.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        verifyMessage,
+                        color = palette.accent,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        if (parsed.lessons.isNotEmpty()) {
+            item {
+                Pane(palette = palette) {
+                    Text(
+                        "Распознано ${parsed.lessons.size} ${lessonsWord(parsed.lessons.size)}",
+                        color = palette.primary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    parsed.lessons.forEach { lesson ->
+                        Row(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            NumberBadge(index = lesson.index, palette = palette)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = lesson.subject,
+                                    color = palette.primary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                val meta = listOfNotNull(
+                                    lesson.timeLabel.takeIf { it.isNotBlank() },
+                                    lesson.room.takeIf { it.isNotBlank() }?.let { "каб. $it" },
+                                    lesson.teacher.takeIf { it.isNotBlank() }
+                                ).joinToString(" · ")
+                                if (meta.isNotBlank()) {
+                                    Text(meta, color = palette.secondary, fontSize = 11.sp)
+                                }
+                                if (lesson.homework.isNotBlank()) {
+                                    Text(
+                                        "ДЗ: ${lesson.homework}",
+                                        color = palette.homework,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (lesson.grade.isNotBlank()) {
+                                    Text(
+                                        "оценка ${lesson.grade}",
+                                        color = palette.grade,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (lesson.control.isNotBlank()) {
+                                    Text(
+                                        lesson.control,
+                                        color = palette.control,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (scheduleText.isNotBlank()) {
+            item {
+                Pane(palette = palette) {
+                    Text(
+                        "Не удалось распознать уроки",
+                        color = palette.primary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Проверьте, что в каждой строке есть предмет. Время и кабинет — по желанию.",
+                        color = palette.secondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            Pane(palette = palette) {
+                if (parsed.lessons.isNotEmpty() && !dateError) {
+                    PrimaryButton(
+                        text = if (existing != null && existing.lessons.isNotEmpty()) {
+                            "Сохранить изменения"
+                        } else {
+                            "Сохранить расписание"
+                        },
+                        palette = palette,
+                        onClick = { onSave(parsed.copy(date = selectedDate)) }
+                    )
+                } else if (dateError) {
+                    Text(
+                        "Сначала исправьте дату — расписание должно знать, на какой день его сохранить.",
+                        color = palette.secondary,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        "Введите хотя бы один урок — тогда появится кнопка сохранения.",
+                        color = palette.secondary,
+                        fontSize = 12.sp
+                    )
+                }
+
+                if (existing != null && existing.lessons.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    if (confirmDelete) {
+                        Text(
+                            "Удалить весь день ${Dates.short(selectedDate)}?",
+                            color = palette.primary,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton(text = "Да, удалить", palette = palette) { onDelete(selectedDate) }
+                            PillButton(text = "Отмена", palette = palette) { confirmDelete = false }
+                        }
+                    } else {
+                        GhostButton(
+                            text = "Удалить этот день",
+                            palette = palette,
+                            onClick = { confirmDelete = true }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Домашка, оценки и контрольные из дневника автоматически подставятся к урокам " +
+                        "с тем же предметом и временем. Ручное время и кабинет останутся.",
+                    color = palette.secondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsPage(
     palette: PhonePalette,
     settings: PhoneSettings.Settings,
@@ -685,6 +1122,14 @@ private fun SettingsPage(
         }
         item {
             ColorRow(
+                title = "Контрольные работы",
+                color = palette.control,
+                custom = settings.controlColor != null,
+                palette = palette
+            ) { onOpenColor(PhoneSettings.ColorTarget.CONTROL) }
+        }
+        item {
+            ColorRow(
                 title = "Номера уроков",
                 color = palette.number,
                 custom = settings.numberColor != null,
@@ -692,15 +1137,17 @@ private fun SettingsPage(
             ) { onOpenColor(PhoneSettings.ColorTarget.NUMBER) }
         }
 
-        item { SectionLabel("ОБНОВЛЕНИЯ", palette) }
-        item {
-            UpdateSettings(
-                state = updateState,
-                palette = palette,
-                onCheck = onCheckUpdate,
-                onDownload = onDownloadUpdate,
-                onInstall = onInstallUpdate
-            )
+        if (AppUpdater.enabled) {
+            item { SectionLabel("ОБНОВЛЕНИЯ", palette) }
+            item {
+                UpdateSettings(
+                    state = updateState,
+                    palette = palette,
+                    onCheck = onCheckUpdate,
+                    onDownload = onDownloadUpdate,
+                    onInstall = onInstallUpdate
+                )
+            }
         }
 
         item {
@@ -1333,7 +1780,7 @@ private fun megabytes(bytes: Long): String {
 // --- Мелкие элементы ------------------------------------------------------
 
 @Composable
-private fun Pane(
+internal fun Pane(
     palette: PhonePalette,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
@@ -1366,7 +1813,7 @@ private fun PrimaryButton(text: String, palette: PhonePalette, onClick: () -> Un
 }
 
 @Composable
-private fun GhostButton(text: String, palette: PhonePalette, onClick: () -> Unit) {
+internal fun GhostButton(text: String, palette: PhonePalette, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1396,6 +1843,47 @@ private fun PillButton(text: String, palette: PhonePalette, onClick: () -> Unit)
 }
 
 // --- Утилиты --------------------------------------------------------------
+
+/**
+ * Урок → строка для поля ручного расписания.
+ *
+ * Домашка, оценка и контрольная тоже пишутся в строку: иначе после «Сверить
+ * с «Моей школой»» текст пересобирался без них, и при сохранении данные
+ * из дневника терялись. Формат — тот же, что понимает [ManualScheduleParser].
+ */
+private fun dayToText(day: SchoolDay?): String {
+    if (day == null || day.lessons.isEmpty()) return ""
+    return day.lessons.sortedBy { it.index }.joinToString("\n") { lesson ->
+        buildString {
+            append(lesson.index).append(". ")
+            if (lesson.timeLabel.isNotBlank()) append(lesson.timeLabel).append(' ')
+            append(lesson.subject)
+            if (lesson.room.isNotBlank()) append(", каб. ").append(lesson.room)
+            if (lesson.teacher.isNotBlank()) append(", ").append(lesson.teacher)
+            // Контрольная идёт до домашки: иначе хвост «ДЗ: …» её проглотит.
+            if (lesson.control.isNotBlank()) append(", ").append(lesson.control)
+            if (lesson.homework.isNotBlank()) append(", ДЗ: ").append(lesson.homework)
+            if (lesson.grade.isNotBlank()) append(", оценка ").append(lesson.grade)
+        }.trim()
+    }
+}
+
+private fun displayDate(iso: String): String =
+    runCatching {
+        LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+    }.getOrDefault(iso)
+
+private fun parseDisplayDate(text: String): String? {
+    val value = text.trim()
+    if (value.isEmpty()) return null
+    val formats = listOf("dd.MM.yyyy", "d.M.yyyy", "dd.MM.yy", "d.M.yy", "yyyy-MM-dd")
+    for (format in formats) {
+        runCatching {
+            LocalDate.parse(value, DateTimeFormatter.ofPattern(format))
+        }.getOrNull()?.let { return it.toString() }
+    }
+    return null
+}
 
 private fun formatTime(millis: Long): String {
     if (millis <= 0L) return "нет данных"

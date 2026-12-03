@@ -183,12 +183,13 @@ class DebugDumpTest {
         )
 
         val lessons = second.days["2026-12-02"]!!.lessons
+        // Заменённый урок не остаётся в дне: на его месте теперь история.
+        assertEquals("старый урок остался рядом с заменой: ${lessons.map { it.subject }}", 1, lessons.size)
         val history = lessons.first { it.subject == "История" }
         assertTrue(
             "оценка по алгебре переехала на историю: '${history.grade}'",
             history.grade.isBlank()
         )
-        assertEquals("5", lessons.first { it.subject == "Алгебра" }.grade)
     }
 
     // --- Урок без ДЗ не должен дублироваться --------------------------------

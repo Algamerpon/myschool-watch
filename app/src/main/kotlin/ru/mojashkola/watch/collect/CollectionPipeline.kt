@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import ru.mojashkola.watch.data.DiaryStore
 import ru.mojashkola.watch.data.SchoolStore
 import ru.mojashkola.watch.shared.parse.JournalParser
 import ru.mojashkola.watch.shared.parse.SchoolMerger
@@ -38,6 +39,9 @@ object CollectionPipeline {
                     _message.value = "Экран прочитан, уроков не нашёл — открыт другой раздел?"
                     return@launch
                 }
+                // Снимок дневника до склейки: по нему кнопка «Сверить
+                // с «Моей школой»» заново подставляет домашку.
+                DiaryStore.save(app, day)
                 val merged = SchoolMerger.merge(SchoolStore.snapshot(app), day, "screen:$pkg")
                 SchoolStore.save(app, merged)
                 _message.value = "С экрана: ${day.lessons.size} уроков на ${Dates.short(day.date)}"
