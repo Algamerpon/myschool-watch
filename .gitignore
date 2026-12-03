@@ -14,3 +14,9 @@ local.properties
 wear_shot*.png
 # временное превью иконок
 icon-preview.png
+# локальные тулчейны и архивы: сборка берёт их из %TEMP%\myschool-build
+/jdk17/
+/openjdk*.zip
+/gradle-*.zip
+/gradle/gradle-*/
+/.gradle-home/

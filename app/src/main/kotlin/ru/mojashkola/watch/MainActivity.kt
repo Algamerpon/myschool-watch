@@ -7,19 +7,23 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import ru.mojashkola.watch.collect.CollectionPipeline
 import ru.mojashkola.watch.collect.CollectorStatus
 import ru.mojashkola.watch.collect.Diagnostics
 import ru.mojashkola.watch.collect.TargetApps
 import ru.mojashkola.watch.data.SchoolStore
+import ru.mojashkola.watch.shared.update.AppUpdater
 import ru.mojashkola.watch.sync.WatchSync
 import ru.mojashkola.watch.ui.MainScreen
 import ru.mojashkola.watch.ui.PhoneSettings
@@ -30,6 +34,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         SchoolStore.init(this)
         PhoneSettings.init(this)
+        AppUpdater.init(this, "app-release.apk")
 
         val activity = this
 
@@ -37,6 +42,11 @@ class MainActivity : ComponentActivity() {
             var status by remember { mutableStateOf(CollectorStatus.read(activity)) }
             var showDiagnostics by remember { mutableStateOf(true) }
             val lifecycleOwner = LocalLifecycleOwner.current
+            val scope = rememberCoroutineScope()
+
+            // Тихая проверка при запуске: сеть не блокирует интерфейс,
+            // а ошибки без запроса пользователя не показываются.
+            LaunchedEffect(Unit) { AppUpdater.check() }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -52,6 +62,7 @@ class MainActivity : ComponentActivity() {
             val lastSync by SchoolStore.lastSyncAt.collectAsStateWithLifecycle()
             val message by CollectionPipeline.message.collectAsStateWithLifecycle()
             val settings by PhoneSettings.settings.collectAsStateWithLifecycle()
+            val updateState by AppUpdater.state.collectAsStateWithLifecycle()
 
             MainScreen(
                 data = data,
@@ -67,7 +78,11 @@ class MainActivity : ComponentActivity() {
                 onGrantAccessibility = { openAccessibilitySettings() },
                 onShareDump = { Diagnostics.share(activity) },
                 onPushAgain = { WatchSync.push(activity, SchoolStore.snapshot(activity)) },
-                onClear = { SchoolStore.clear(activity) }
+                onClear = { SchoolStore.clear(activity) },
+                updateState = updateState,
+                onCheckUpdate = { scope.launch { AppUpdater.check(manual = true) } },
+                onDownloadUpdate = { scope.launch { AppUpdater.download() } },
+                onInstallUpdate = { AppUpdater.install() }
             )
         }
     }

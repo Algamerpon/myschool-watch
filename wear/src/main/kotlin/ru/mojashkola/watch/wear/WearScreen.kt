@@ -64,6 +64,8 @@ import androidx.wear.compose.material.Text
 import ru.mojashkola.watch.shared.model.Lesson
 import ru.mojashkola.watch.shared.model.SchoolData
 import ru.mojashkola.watch.shared.model.SchoolDay
+import ru.mojashkola.watch.shared.update.AppUpdater
+import ru.mojashkola.watch.shared.update.UpdateState
 import ru.mojashkola.watch.shared.util.Dates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -117,8 +119,12 @@ fun WearScreen(
     savedAt: Long,
     isRound: Boolean,
     settings: WatchSettings.Settings,
+    updateState: UpdateState,
     onSettingsChange: (WatchSettings.Settings) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit
 ) {
     val palette = paletteFor(settings)
     // Форма экрана: автоопределение системы или выбор в настройках часов.
@@ -141,7 +147,11 @@ fun WearScreen(
             isRound = round,
             palette = palette,
             settings = settings,
+            updateState = updateState,
             onRefresh = onRefresh,
+            onCheckUpdate = onCheckUpdate,
+            onDownloadUpdate = onDownloadUpdate,
+            onInstallUpdate = onInstallUpdate,
             onOpenSettings = { pageName = Page.SETTINGS.name }
         )
 
@@ -151,8 +161,12 @@ fun WearScreen(
             detectedRound = isRound,
             settings = settings,
             savedAt = savedAt,
+            updateState = updateState,
             onSettingsChange = onSettingsChange,
             onRefresh = onRefresh,
+            onCheckUpdate = onCheckUpdate,
+            onDownloadUpdate = onDownloadUpdate,
+            onInstallUpdate = onInstallUpdate,
             onOpenColor = { target -> pageName = pageFor(target).name },
             onBack = { pageName = Page.SCHEDULE.name }
         )
@@ -187,7 +201,11 @@ private fun ScheduleScreen(
     isRound: Boolean,
     palette: WatchPalette,
     settings: WatchSettings.Settings,
+    updateState: UpdateState,
     onRefresh: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val today = Dates.todayIso()
@@ -225,6 +243,22 @@ private fun ScheduleScreen(
             } else {
                 items(lessons, key = { it.index }) { lesson ->
                     LessonCard(lesson = lesson, palette = palette, settings = settings)
+                }
+            }
+
+            if (updateState is UpdateState.Available ||
+                updateState is UpdateState.Downloading ||
+                updateState is UpdateState.Ready ||
+                updateState is UpdateState.Failed
+            ) {
+                item {
+                    UpdateCard(
+                        state = updateState,
+                        palette = palette,
+                        onCheck = onCheckUpdate,
+                        onDownload = onDownloadUpdate,
+                        onInstall = onInstallUpdate
+                    )
                 }
             }
 
@@ -497,6 +531,194 @@ private fun RefreshPill(palette: WatchPalette, savedAt: Long, onClick: () -> Uni
     }
 }
 
+// --- Обновления -----------------------------------------------------------
+
+@Composable
+private fun UpdateCard(
+    state: UpdateState,
+    palette: WatchPalette,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.accentSoft)
+            .border(1.dp, palette.accent, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        when (state) {
+            is UpdateState.Available -> {
+                Text(
+                    text = "Обновление ${state.info.version}",
+                    color = palette.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Скачать ${megabytes(state.info.apkSize)} на часы",
+                    color = palette.secondary,
+                    fontSize = 8.5.sp,
+                    maxLines = 2
+                )
+                Spacer(Modifier.height(6.dp))
+                WearButton("Скачать", palette, onDownload)
+            }
+            is UpdateState.Downloading -> {
+                Text(
+                    text = "Скачиваем ${state.info.version}…",
+                    color = palette.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                DownloadProgress(state.downloaded, state.total, palette)
+            }
+            is UpdateState.Ready -> {
+                Text(
+                    text = "Обновление ${state.info.version} готово",
+                    color = palette.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                WearButton("Установить", palette, onInstall)
+            }
+            is UpdateState.Failed -> {
+                Text(
+                    text = "Не удалось обновить",
+                    color = palette.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = state.message,
+                    color = palette.secondary,
+                    fontSize = 8.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                WearButton("Повторить", palette, onCheck)
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun UpdateSettings(
+    state: UpdateState,
+    palette: WatchPalette,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.card)
+            .border(1.dp, palette.cardBorder, shape)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        when (state) {
+            UpdateState.Idle -> {
+                Text("Проверить обновления", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                WearButton("Проверить", palette, onCheck)
+            }
+            UpdateState.Checking -> {
+                Text("Проверяем обновления…", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            is UpdateState.Available -> {
+                Text("Доступна ${state.info.version}", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text("Скачать ${megabytes(state.info.apkSize)}", color = palette.secondary, fontSize = 8.5.sp)
+                Spacer(Modifier.height(6.dp))
+                WearButton("Скачать", palette, onDownload)
+            }
+            is UpdateState.Downloading -> {
+                Text("Скачиваем ${state.info.version}…", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                DownloadProgress(state.downloaded, state.total, palette)
+            }
+            is UpdateState.Ready -> {
+                Text("Версия ${state.info.version} скачана", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                WearButton("Установить", palette, onInstall)
+            }
+            is UpdateState.UpToDate -> {
+                Text("Последняя версия", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text("Проверено только что", color = palette.secondary, fontSize = 8.5.sp)
+                Spacer(Modifier.height(6.dp))
+                WearButton("Проверить ещё", palette, onCheck)
+            }
+            is UpdateState.Failed -> {
+                Text("Не удалось проверить", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text(state.message, color = palette.secondary, fontSize = 8.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                WearButton("Повторить", palette, onCheck)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadProgress(downloaded: Long, total: Long, palette: WatchPalette) {
+    val fraction = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(palette.pill)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(4.dp)
+                .background(palette.accent)
+        )
+    }
+    Spacer(Modifier.height(3.dp))
+    Text(
+        text = if (total > 0L) "${(fraction * 100).roundToInt()}%" else megabytes(downloaded),
+        color = palette.secondary,
+        fontSize = 8.sp
+    )
+}
+
+@Composable
+private fun WearButton(text: String, palette: WatchPalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(palette.accent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = palette.onAccent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun megabytes(bytes: Long): String {
+    if (bytes <= 0L) return "APK"
+    val mb = bytes / (1024.0 * 1024.0)
+    return String.format(java.util.Locale.forLanguageTag("ru"), "%.1f МБ", mb)
+}
+
 @Composable
 private fun SettingsScreen(
     palette: WatchPalette,
@@ -504,8 +726,12 @@ private fun SettingsScreen(
     detectedRound: Boolean,
     settings: WatchSettings.Settings,
     savedAt: Long,
+    updateState: UpdateState,
     onSettingsChange: (WatchSettings.Settings) -> Unit,
     onRefresh: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenColor: (WatchSettings.ColorTarget) -> Unit,
     onBack: () -> Unit
 ) {
@@ -707,9 +933,20 @@ private fun SettingsScreen(
                 }
             }
 
+            item { SectionLabel(text = "ОБНОВЛЕНИЕ", palette = palette) }
+            item {
+                UpdateSettings(
+                    state = updateState,
+                    palette = palette,
+                    onCheck = onCheckUpdate,
+                    onDownload = onDownloadUpdate,
+                    onInstall = onInstallUpdate
+                )
+            }
+
             item {
                 Text(
-                    text = "Версия 1.0.0 · Моя Школа:Часы",
+                    text = "Версия ${AppUpdater.currentVersion()} · Моя Школа:Часы",
                     color = palette.secondary,
                     fontSize = 8.5.sp
                 )
